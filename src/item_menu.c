@@ -100,6 +100,28 @@ static BOOL click_eaten;
 static int mouse_x(void) { return (int)*D2CLIENT_VAR(DWORD, D2C_MOUSE_X); }
 static int mouse_y(void) { return (int)*D2CLIENT_VAR(DWORD, D2C_MOUSE_Y); }
 
+/* The list of runewords a "Runeword" line opens, shown in the menu's place (see runewords below). */
+void ui_zoom_screen_point(int *x, int *y);
+static BOOL rw_view;
+static runeword_info rw;
+static BOOL have_rw;
+static DWORD rw_asked_at;
+static int rw_order[RUNEWORDS_MAX], rw_n;     /* the shown order: makeable first, then by name */
+static int rw_chosen, rw_armed = -1;          /* A once arms the chosen one, A again makes it */
+/* The grid as last drawn: filled down each column, rw_page entries a page. */
+static int rw_x0, rw_y0, rw_cell_w, rw_cell_h = 18, rw_gap, rw_rows = 1, rw_cols, rw_page = 1;
+static int rw_first, rw_drawn;
+static int rw_mouse_was_x = -1, rw_mouse_was_y = -1;
+
+/* The list is drawn as it is, not stretched with a panel (ui_zoom.c), so its mouse is the one on
+   the screen. */
+static void screen_mouse(int *x, int *y)
+{
+    *x = mouse_x();
+    *y = mouse_y();
+    ui_zoom_screen_point(x, y);
+}
+
 /* Which line the mouse is over, or -1. */
 static int row_under_mouse(void)
 {
@@ -112,6 +134,7 @@ static int row_under_mouse(void)
 static BOOL mouse_in_box(void)
 {
     int mx = mouse_x(), my = mouse_y();
+    if (rw_view) screen_mouse(&mx, &my);
     return mx >= box_x0 && mx < box_x1 && my >= box_y0 && my < box_y1;
 }
 
@@ -153,6 +176,8 @@ static void open_menu(BYTE *item)
     item_id = *(DWORD *)(item + 0x0C);
     chosen = 0;
     have_info = FALSE;
+    rw_view = FALSE;
+    have_rw = FALSE;
     anchor_x = (int)*D2CLIENT_VAR(DWORD, D2C_MOUSE_X);
     anchor_y = (int)*D2CLIENT_VAR(DWORD, D2C_MOUSE_Y);
     asked_at = GetTickCount();
@@ -162,17 +187,19 @@ static void open_menu(BYTE *item)
     if (traced++ < 2) calls_trace_near_mouse();
 }
 
-static void close_menu(void) { open_now = FALSE; }
+static void close_menu(void) { open_now = FALSE; rw_view = FALSE; }
 
 /* For calls.c: the menu is open, and where the mouse is, in game pixels. */
 BOOL item_menu_open(void) { return open_now; }
 
-/* For ui_zoom.c, which moves the whole menu (or its toast) by one point: where it was opened. */
+/* For ui_zoom.c, which moves the whole menu (or its toast) by one point: where it was opened.
+   The list of runewords is too wide to grow with a panel: its point is above the panels' zone,
+   which ui_zoom.c leaves where it is. */
 BOOL item_menu_anchor(int *x, int *y)
 {
     if (!open_now && !toast[0]) return FALSE;
     *x = anchor_x;
-    *y = anchor_y;
+    *y = open_now && rw_view ? -1 : anchor_y;
     return TRUE;
 }
 void item_menu_mouse(int *x, int *y) { *x = mouse_x(); *y = mouse_y(); }
@@ -185,10 +212,10 @@ static void move(int step)
     if (n) chosen = (chosen + step + n) % n;
 }
 
-/* What the cube's state (no cube, not empty, ...) stops: the crafts, not a sale or a favourite. */
+/* What the cube's state (no cube, not empty, ...) stops: the crafts, not a sale or a runeword. */
 static BOOL needs_cube(int action)
 {
-    return action != CRAFT_ACTION_SELL && action != CRAFT_ACTION_FAVORITE;
+    return action != CRAFT_ACTION_SELL && action != CRAFT_ACTION_FAVORITE && action != CRAFT_ACTION_RUNEWORD;
 }
 
 static BOOL blocked(const craft_option *o)
@@ -196,11 +223,14 @@ static BOOL blocked(const craft_option *o)
     return !o->possible || (shown.problem[0] && needs_cube(o->action));
 }
 
+static void rw_open(void);
+
 static void make(void)
 {
     if (!have_info || chosen >= shown.count) return;
     const craft_option *o = &shown.option[chosen];
     if (blocked(o)) return;
+    if (o->action == CRAFT_ACTION_RUNEWORD) { rw_open(); return; }
     craft_request(item_id, o->action);
     close_menu();
 }
@@ -231,6 +261,106 @@ static const char *note_of(const craft_option *o)
     return o->effect[0] ? o->effect : o->why;
 }
 
+/* --- Runewords: the list a "Runeword" line opens ------------------------------------------------
+ *
+ * The user (2026-12-11): pick the runeword to make of a base that fits one, the runes coming out of
+ * the stash; the list can be long, and the popup may grow wide for it. So it is a grid, filled down
+ * each column, with as many columns as the screen needs (and pages past that): the ones that can be
+ * made first, then the rest in grey, each by name with its runes — white to be had, red missing,
+ * grey already in the base. A (Enter, a click) arms the chosen one and the line below says what it
+ * will use; the same again makes it, since a rune once socketed does not come out. B (Esc, a right
+ * click) goes back to the menu, LB (~) closes. craft.c answers the list with the menu's question. */
+
+static BOOL rw_before(int a, int b)
+{
+    const runeword_option *x = &rw.option[a], *y = &rw.option[b];
+    if (x->possible != y->possible) return x->possible;
+    int c = _wcsicmp(x->name, y->name);
+    return c ? c < 0 : x->record < y->record;
+}
+
+static void rw_sync(void)
+{
+    static runeword_info got;
+    if (!craft_runewords_get(&got) || got.item_id != item_id) return;
+    if (have_rw && got.seq == rw.seq) return;
+    int was = have_rw && rw_chosen < rw_n ? rw.option[rw_order[rw_chosen]].record : -1;
+    memcpy(&rw, &got, sizeof rw);
+    have_rw = TRUE;
+    rw_n = rw.count < RUNEWORDS_MAX ? rw.count : RUNEWORDS_MAX;
+    for (int i = 0; i < rw_n; i++) {
+        int k = i, j = i;
+        while (j > 0 && rw_before(k, rw_order[j - 1])) { rw_order[j] = rw_order[j - 1]; j--; }
+        rw_order[j] = k;
+    }
+    rw_chosen = 0;
+    for (int i = 0; i < rw_n; i++) if (rw.option[rw_order[i]].record == was) rw_chosen = i;
+    rw_armed = -1;
+}
+
+static void rw_open(void)
+{
+    rw_view = TRUE;
+    rw_chosen = 0;
+    rw_armed = -1;
+    rw_asked_at = GetTickCount();
+    screen_mouse(&rw_mouse_was_x, &rw_mouse_was_y);   /* the pad's first line stands until it moves */
+    rw_sync();
+}
+
+static void rw_back(void)
+{
+    rw_view = FALSE;
+    mouse_was_x = mouse_x();
+    mouse_was_y = mouse_y();
+}
+
+static void rw_select(int i)
+{
+    if (i < 0 || i >= rw_n || i == rw_chosen) return;
+    rw_chosen = i;
+    rw_armed = -1;
+}
+
+/* Up and down by one; left and right by a column, to the last one if the next column is short. */
+static void rw_move(int step)
+{
+    int to = rw_chosen + step;
+    if (to < 0) to = step == -1 ? 0 : rw_chosen;
+    if (to >= rw_n) to = step == 1 || rw_chosen / rw_rows < (rw_n - 1) / rw_rows ? rw_n - 1 : rw_chosen;
+    rw_select(to);
+}
+
+/* A page at a time (PgUp/PgDn, the wheel), to the first or the last at the ends. */
+static void rw_turn(int pages)
+{
+    int to = rw_chosen + pages * rw_page;
+    rw_select(to < 0 ? 0 : to >= rw_n ? rw_n - 1 : to);
+}
+
+static BOOL rw_can(const runeword_option *o) { return o->possible && !rw.problem[0]; }
+
+static void rw_press(void)
+{
+    if (!have_rw || rw_chosen >= rw_n) return;
+    const runeword_option *o = &rw.option[rw_order[rw_chosen]];
+    if (!rw_can(o)) return;
+    if (rw_armed != rw_chosen) { rw_armed = rw_chosen; return; }
+    craft_runeword(item_id, o->record);
+    close_menu();
+}
+
+static int rw_cell_under_mouse(void)
+{
+    int mx, my;
+    screen_mouse(&mx, &my);
+    if (!rw_drawn || mx < rw_x0 || my < rw_y0) return -1;
+    int col = (mx - rw_x0) / (rw_cell_w + rw_gap), row = (my - rw_y0) / rw_cell_h;
+    if (col >= rw_cols || row >= rw_rows || (mx - rw_x0) % (rw_cell_w + rw_gap) >= rw_cell_w) return -1;
+    int k = col * rw_rows + row;
+    return k < rw_drawn ? rw_first + k : -1;
+}
+
 /* --- The pad: focus_input.c asks this before PD2 sees a state ------------------------------- */
 
 static WORD pad_was;
@@ -259,6 +389,17 @@ BOOL item_menu_pad(XINPUT_STATE *state)
         open_menu(item);
         return TRUE;
     }
+    if (rw_view) {
+        if (pressed & XINPUT_GAMEPAD_DPAD_UP) rw_move(-1);
+        if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) rw_move(1);
+        if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) rw_move(-rw_rows);
+        if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) rw_move(rw_rows);
+        if (pressed & XINPUT_GAMEPAD_A) rw_press();
+        else if (pressed & XINPUT_GAMEPAD_B) rw_back();
+        else if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) close_menu();
+        if (!open_now) hold_until_released = TRUE;
+        return TRUE;
+    }
     if (pressed & XINPUT_GAMEPAD_DPAD_UP) move(-1);
     if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) move(1);
     if (pressed & XINPUT_GAMEPAD_Y) sell_now();
@@ -280,6 +421,18 @@ static LRESULT CALLBACK menu_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             if (!open_now) {
                 BYTE *item = wp == VK_OEM_3 ? hovered() : NULL;
                 if (item) { open_menu(item); eat_char = TRUE; return 0; }
+            } else if (rw_view) {
+                if (wp == VK_UP) rw_move(-1);
+                else if (wp == VK_DOWN) rw_move(1);
+                else if (wp == VK_LEFT) rw_move(-rw_rows);
+                else if (wp == VK_RIGHT) rw_move(rw_rows);
+                else if (wp == VK_PRIOR) rw_turn(-1);
+                else if (wp == VK_NEXT) rw_turn(1);
+                else if (wp == VK_RETURN) rw_press();
+                else if (wp == VK_ESCAPE || wp == VK_BACK) rw_back();
+                else if (wp == VK_OEM_3) close_menu();
+                eat_char = TRUE;
+                return 0;
             } else {
                 if (wp == VK_UP) move(-1);
                 else if (wp == VK_DOWN) move(1);
@@ -296,14 +449,23 @@ static LRESULT CALLBACK menu_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         } else if (open_now && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)) {
             if (mouse_in_box()) {
-                int i = row_under_mouse();
-                if (i >= 0 && msg == WM_LBUTTONDOWN) { chosen = i; make(); }
+                if (rw_view) {
+                    int i = rw_cell_under_mouse();
+                    if (msg == WM_RBUTTONDOWN) rw_back();
+                    else if (i >= 0) { rw_select(i); rw_press(); }
+                } else {
+                    int i = row_under_mouse();
+                    if (i >= 0 && msg == WM_LBUTTONDOWN) { chosen = i; make(); }
+                }
                 click_eaten = TRUE;
                 return 0;
             }
             close_menu();   /* a click elsewhere closes it, and still counts for the game */
         } else if ((msg == WM_LBUTTONUP || msg == WM_RBUTTONUP) && click_eaten) {
             click_eaten = FALSE;
+            return 0;
+        } else if (msg == WM_MOUSEWHEEL && open_now && rw_view && mouse_in_box()) {
+            rw_turn(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
             return 0;
         }
     }
@@ -428,6 +590,181 @@ static void capitalised(const char *family, wchar_t *out, size_t size)
     if (out[0] >= L'a' && out[0] <= L'z') out[0] = (wchar_t)(out[0] - 32);
 }
 
+/* A rune as the list names it: "Tal", or its code for anything that is not one of the 33. */
+static void rune_text(DWORD code, wchar_t *out, size_t size)
+{
+    const char *name = craft_rune_name(code);
+    char c[5];
+    if (!name) {
+        memcpy(c, &code, 4);
+        c[4] = 0;
+        for (int i = 3; i >= 0 && c[i] == ' '; i--) c[i] = 0;
+        name = c;
+    }
+    _snwprintf(out, size, L"%hs", name);
+    out[size - 1] = 0;
+}
+
+/* The runes still to go in, "Tal (12), Thul (5)" with how many there are, or without. */
+static void runes_left(const runeword_option *o, BOOL counts, wchar_t *out, size_t size)
+{
+    size_t used = 0;
+    out[0] = 0;
+    for (int i = o->filled; i < o->runes && used + 1 < size; i++) {
+        wchar_t name[16];
+        rune_text(o->rune[i], name, 16);
+        int n = counts ? _snwprintf(out + used, size - used, L"%ls%ls (%u)", used ? L", " : L"", name, o->have[i])
+                       : _snwprintf(out + used, size - used, L"%ls%ls", used ? L", " : L"", name);
+        if (n < 0) break;
+        used += (size_t)n;
+    }
+    out[size - 1] = 0;
+}
+
+/* A frame, not a fill, as the menu's chosen line has: D2GL puts rectangles over text. */
+static void frame_around(int x0, int y0, int x1, int y1)
+{
+    rect(x0, y0, x1, y0 + 2, 0x58, 5);
+    rect(x0, y1 - 2, x1, y1, 0x58, 5);
+    rect(x0, y0, x0 + 2, y1, 0x58, 5);
+    rect(x1 - 2, y0, x1, y1, 0x58, 5);
+}
+
+static void draw_runewords(int screen_w, int screen_h, int line)
+{
+    rw_sync();
+    if (!have_rw) {
+        if (GetTickCount() - rw_asked_at > 1500) { rw_back(); return; }
+        int x = anchor_x + 24, y = anchor_y - 16;
+        background(x, y, x + 60, y + line + 16);
+        box_x0 = x; box_y0 = y; box_x1 = x + 60; box_y1 = y + line + 16;
+        text_at(L"...", x + 10, y + 8, GREY, line);
+        return;
+    }
+
+    /* The mouse picks the cell it is over, when it moves: the pad's choice stands until then. */
+    int mx, my;
+    screen_mouse(&mx, &my);
+    if (mx != rw_mouse_was_x || my != rw_mouse_was_y) {
+        int under = rw_cell_under_mouse();
+        if (under >= 0) rw_select(under);
+        rw_mouse_was_x = mx;
+        rw_mouse_was_y = my;
+    }
+
+    /* A cell: the name, then the runes, each column as wide as its widest. */
+    const int pad = 12, gap = 24, name_gap = 14, rune_gap = 6;
+    wchar_t text[160];
+    int name_w = 0, runes_w = 0;
+    for (int i = 0; i < rw_n; i++) {
+        const runeword_option *o = &rw.option[rw_order[i]];
+        int w = width_of(o->name), r = 0;
+        if (w > name_w) name_w = w;
+        for (int k = 0; k < o->runes; k++) {
+            rune_text(o->rune[k], text, 16);
+            r += width_of(text) + (k ? rune_gap : 0);
+        }
+        if (r > runes_w) runes_w = r;
+    }
+    rw_cell_w = name_w + name_gap + runes_w;
+    rw_cell_h = line + 2;
+    rw_gap = gap;
+
+    /* As many rows as the screen holds, as many columns as that needs, balanced; pages past what
+       the screen's width holds. */
+    int head_h = line + 6 + (rw.problem[0] ? line + 4 : 0), foot_h = 6 + line + 4 + line;
+    int rows_fit = (screen_h - 50 - 16 - head_h - foot_h) / rw_cell_h;
+    int cols_fit = (screen_w - 2 * pad + gap) / (rw_cell_w + gap);
+    if (rows_fit < 1) rows_fit = 1;
+    if (cols_fit < 1) cols_fit = 1;
+    int cols = rw_n ? (rw_n + rows_fit - 1) / rows_fit : 1, rows;
+    if (cols <= cols_fit) rows = rw_n ? (rw_n + cols - 1) / cols : 1;
+    else { cols = cols_fit; rows = rows_fit; }
+    rw_rows = rows;
+    rw_cols = cols;
+    rw_page = rows * cols;
+    if (rw_chosen >= rw_n) rw_chosen = rw_n ? rw_n - 1 : 0;
+    int pages = rw_n ? (rw_n + rw_page - 1) / rw_page : 1, page = rw_chosen / rw_page;
+    rw_first = page * rw_page;
+    rw_drawn = rw_n - rw_first < rw_page ? rw_n - rw_first : rw_page;
+
+    wchar_t head[128], detail[160], keys[96], problem[80];
+    int filled = rw_n ? rw.option[0].filled : 0;
+    _snwprintf(head, 128, L"Runewords for %d sockets%ls: %d fit, %d can be made%ls", rw.sockets,
+               filled ? L" (some filled)" : L"", rw.count, rw.makeable, rw.cut ? L" (the first ones)" : L"");
+    head[127] = 0;
+    _snwprintf(problem, 80, L"%hs", rw.problem);
+    problem[79] = 0;
+    int detail_colour = GREY;
+    detail[0] = 0;
+    if (!rw_n) {
+        _snwprintf(detail, 160, L"No runeword fits this base");
+    } else {
+        const runeword_option *o = &rw.option[rw_order[rw_chosen]];
+        if (rw_armed == rw_chosen && rw_can(o)) {
+            runes_left(o, FALSE, text, 160);
+            _snwprintf(detail, 160, L"Make %ls of %ls? A / Enter / click again", o->name, text);
+            detail_colour = ORANGE;
+        } else if (rw_can(o)) {
+            runes_left(o, TRUE, text, 160);
+            _snwprintf(detail, 160, L"%ls: %ls", o->name, text);
+            detail_colour = WHITE;
+        } else {
+            _snwprintf(detail, 160, L"%ls: %hs", o->name, o->why[0] ? o->why : rw.problem);
+            detail_colour = RED;
+        }
+    }
+    detail[159] = 0;
+    if (pages > 1) _snwprintf(keys, 96, L"A: make (twice)    B: back    LB: close    page %d of %d", page + 1, pages);
+    else _snwprintf(keys, 96, L"A: make (twice)    B: back    LB: close");
+    keys[95] = 0;
+
+    int content_w = cols * rw_cell_w + (cols - 1) * gap, w = content_w;
+    int widths[4] = { width_of(head), rw.problem[0] ? width_of(problem) : 0, width_of(detail), width_of(keys) };
+    for (int i = 0; i < 4; i++) if (widths[i] > w) w = widths[i];
+    w += 2 * pad;
+    if (w > screen_w) w = screen_w;
+    int h = 8 + head_h + rows * rw_cell_h + foot_h + 8;
+    int x = anchor_x + 24, y = anchor_y - 16;
+    if (x + w > screen_w) x = anchor_x - 24 - w;
+    if (x < 0) x = (screen_w - w) / 2;
+    if (x < 0) x = 0;
+    if (y + h > screen_h - 50) y = screen_h - 50 - h;
+    if (y < 0) y = 0;
+
+    background(x, y, x + w, y + h);
+    box_x0 = x; box_y0 = y; box_x1 = x + w; box_y1 = y + h;
+    rows_drawn = 0;
+    int cy = y + 8;
+    text_at(head, x + pad, cy, GOLD, line);
+    cy += line + 6;
+    if (rw.problem[0]) {
+        text_at(problem, x + pad, cy, RED, line);
+        cy += line + 4;
+    }
+    rw_x0 = x + pad;
+    rw_y0 = cy;
+    for (int k = 0; k < rw_drawn; k++) {
+        int i = rw_first + k;
+        const runeword_option *o = &rw.option[rw_order[i]];
+        int cx = rw_x0 + (k / rows) * (rw_cell_w + gap), ry = rw_y0 + (k % rows) * rw_cell_h;
+        BOOL can = rw_can(o);
+        if (i == rw_chosen) frame_around(cx - 5, ry - 1, cx + rw_cell_w + 5, ry + rw_cell_h + 1);
+        int colour = !can ? GREY : i == rw_armed ? ORANGE : i == rw_chosen ? WHITE : GOLD;
+        text_at(o->name, cx, ry + 1, colour, line);
+        int rx = cx + name_w + name_gap;
+        for (int r = 0; r < o->runes; r++) {
+            rune_text(o->rune[r], text, 16);
+            int c = r < o->filled ? GREY : (o->missing >> r) & 1 ? RED : WHITE;
+            rx = text_at(text, rx, ry + 1, c, line) + rune_gap;
+        }
+    }
+    cy = rw_y0 + rows * rw_cell_h + 6;
+    text_at(detail, x + pad, cy, detail_colour, line);
+    cy += line + 4;
+    text_at(keys, x + pad, cy, GREY, line);
+}
+
 void item_menu_draw(void)
 {
     if (!draw_text || !rect || !set_font) return;
@@ -467,6 +804,10 @@ void item_menu_draw(void)
         if (chosen >= shown.count) chosen = 0;
     }
     if (!have_info && GetTickCount() - asked_at > 1500) { close_menu(); set_font(old_font); return; }
+    if (rw_view) {
+        draw_runewords(screen_w, screen_h, line);
+        if (rw_view) { set_font(old_font); return; }
+    }
 
     /* The mouse picks the line it is over, when it moves: the pad's choice stands until then. */
     int mx = mouse_x(), my = mouse_y();
@@ -542,7 +883,7 @@ void item_menu_draw(void)
             int colour = !can ? GREY : i == chosen ? WHITE
                        : o->action == CRAFT_ACTION_CORRUPT ? RED : o->action == CRAFT_ACTION_SELL ? GOLD
                        : o->action == CRAFT_ACTION_FAVORITE ? YELLOW
-                       : o->action == CRAFT_ACTION_SOCKET ? TAN
+                       : o->action == CRAFT_ACTION_SOCKET || o->action == CRAFT_ACTION_RUNEWORD ? TAN
                        : ORANGE;
             text_at(name, x + 12, cy + (row - line) / 2, colour, line);
             for (int k = 0; k < o->needs; k++) {

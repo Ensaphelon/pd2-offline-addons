@@ -1,6 +1,6 @@
 # Item menu
 
-Hover over an item and press LB on the pad (the front bumper) or ~ on the keyboard. A menu opens beside the item with what can be done to it right there: craft it with each of its recipes, put sockets in a clean base, corrupt it, or sell it. Nothing has to be carried to the cube, the stash or a vendor first.
+Hover over an item and press LB on the pad (the front bumper) or ~ on the keyboard. A menu opens beside the item with what can be done to it right there: craft it with each of its recipes, put sockets in a clean base, make a runeword of a socketed base, corrupt it, or sell it. Nothing has to be carried to the cube, the stash or a vendor first.
 
 The crafts and corruption are [Craft from the item](craft-from-item.md); this page is the menu, and selling.
 
@@ -12,12 +12,56 @@ The menu opens over an item in a panel: the inventory, the cube or the stash.
   - Sell comes first, with the price. It is left out for an item the game will not buy.
   - Then one line per recipe family the item's type has: the family name, its three ingredients drawn as the game's own inventory pictures, each with how many there are to take, and what the recipe is sure to add, with its ranges.
   - A clean base instead gets Socket: a normal or superior weapon, body armour, helm, shield or quiver with no sockets yet. It shows the cube's socket recipe for that type and how many sockets it can give this item. See [Sockets on a clean base](craft-from-item.md#sockets-on-a-clean-base).
+  - A socketed base that some runeword fits gets Runeword, with how many fit and how many can be made now. It opens the list of them: see [Runewords](#runewords).
   - The last line is Corrupt, with its Worldstone Shard and the chance of no outcome. An item already corrupted has no Corrupt line.
-- **Colours.** A line that cannot be done is grey, with the reason in place of what it adds, and a missing ingredient's count is red. Anything that blocks every craft is written in red at the top: no cube, the cube in the stash away from it, the cube not empty, or something on the cursor. None of that stops a sale.
+- **Colours.** A line that cannot be done is grey, with the reason in place of what it adds, and a missing ingredient's count is red. Anything that blocks every craft is written in red at the top: no cube, the cube in the stash away from it, the cube not empty, or something on the cursor. None of that stops a sale or a runeword.
 - **Controls.** Up and down (D-pad or arrows) or the mouse choose a line, and A, Enter or a click does it. Y on the pad (triangle on a PlayStation pad) or Space sells at once, whichever line is chosen. B, LB, Esc or ~ close the menu.
 - **Input.** While the menu is open the game gets neither the pad nor those keys. Afterwards a line with the outcome shows for three seconds.
 
 The lines come from the server. Opening the menu sends a question (packet 0x4F, button 0x7A00), and the server answers into memory the client reads (`craft.h`). The rules it answers with are the ones the craft and the sale themselves apply, so what is offered is what will work.
+
+## Runewords
+
+The Runeword line opens a list of every runeword the base takes, in the menu's place. Pick one, and its runes go into the sockets from the stash's material tab.
+
+**The list.**
+
+- **Which runewords.** Every runeword whose rune count equals the base's sockets and whose types the base is. If some sockets are already filled, only runewords that begin with those runes, in that order, are listed.
+- **Layout.** A grid, filled down each column. Each entry is the runeword's name, then its runes. The box grows as wide as the screen needs, and turns into pages past that. PD2's 119 runewords never fill more than one page for a single base.
+- **Order.** The ones that can be made come first, in gold. Then the rest, in grey, each by name.
+- **Rune colours.** A rune is white if it is to be had, red if it is missing, and grey if it is already in the base.
+- **The line under the grid.** For the chosen runeword, it shows each rune still to go in with how many there are, or what stops it ("missing Ber, Jah").
+- **Blocked.** Something on the cursor, or the item being worn, stops every runeword. That reason is written in red at the top.
+
+**Controls.**
+
+- **Choosing.** Up and down move by one. Left and right move a column. PgUp, PgDn and the mouse wheel turn a page. The mouse picks what it is over.
+- **Making it.** A, Enter or a click arms the chosen runeword. The line under the grid turns orange and names the runes it will use. The same again makes it, because a rune once in a socket does not come out.
+- **Leaving.** B, Esc, Backspace or a right click go back to the menu. LB or ~ close the menu.
+- **Zoom.** The list is too wide to grow with a panel under the UI zoom ([ui-zoom.md](ui-zoom.md)). So it is drawn as it is, and the mouse is read where it is on the screen.
+
+**Where the runes come from.** From the material tab first. Then, if the tab runs short, a single rune lying loose in the inventory. A stack in the inventory is left alone: the game would put the whole stack on the cursor. The menu's counts are those two sources together.
+
+**How it is made.** Each rune goes in through the game's own two packets, on the server's thread, one rune after the other:
+
+1. **To the cursor.** Client packet 0x42 with only the material set, `[WORD material][0][0][0][0]`, takes one rune out of the material tab onto the cursor. That is what a click on the tab sends. PD2's handler (`+0x395AC0`) wants nothing on the cursor and a material tab showing, and no cube. The tab is set for the length of it, as the craft does. A loose rune is picked up instead with 0x19.
+2. **Into the socket.** Client packet 0x28, `[DWORD rune][DWORD item]`, sockets it. The handler is whatever D2Game's packet table holds at that moment, which is PD2's own (`+0x395220`) in front of D2Game's (`+0xCEBD0`).
+   - D2Game wants the rune on the cursor (mode 4) and the item the player's, stored or worn.
+   - D2Game's insert (`+0xD4A70`) wants the item identified and socketed, with a socket free.
+   - PD2's handler takes one rune off a stack on the cursor.
+   - PD2's handler refuses a worn item, other than on the weapon swap, while the player's `+0x269` is set. The menu checks that first.
+3. **The runeword.** After the last rune, D2Game's insert asks D2Common #10918 which runeword the item now is, and gives it that runeword's properties. #10918 is what the list replays row by row:
+   - no runeword for an item of quality 4–9, or for a quest item (ItemsTxt `+0x12A`);
+   - every socket must be filled by items;
+   - it takes the first complete RunesTxt row with the same runes in the same order;
+   - that row must be of none of its three excluded types and of one of its six types (#10744, which counts a type's parents).
+   - A row marked "server" is made only in a game with `+0x74` set. That is D2's ladder-only rule, and none of PD2's rows uses it.
+
+**Planned first.** Every rune is planned before anything moves, and a rune that is not to be had stops it with nothing used.
+
+**If a rune will not go in.** It stays on the cursor, and the outcome line says so: "Spirit: Tal would not go in and is on the cursor -- nothing was socketed". Click it back into the material tab.
+
+**Checked after.** The runeword is confirmed by the item's runeword flag (ItemData `+0x18`, `0x4000000`). Every step is logged in `pd2addons.log` under `runeword:`: where each rune came from, the tab's count before and after, the packet's result and the sockets filled.
 
 ## Selling
 
@@ -45,4 +89,4 @@ Each sale is logged in `pd2addons.log` under `craft:` with the item, where it la
 
 ## Checked against
 
-Every address is compared against the bytes it was read from before it is used. A PD2 update turns selling away from a vendor (or the sound) off and says so in the log, rather than calling into the wrong place.
+Every address is compared against the bytes it was read from before it is used. A PD2 update turns selling away from a vendor (or the sound) off and says so in the log, rather than calling into the wrong place. For runewords, RunesTxt's routine (D2Common #11032, `mov eax, the row count; ret`) and D2Lang's string routine (#10003) are checked the same way. Without the first, the Runeword line is left out; without the second, the runewords go unnamed.

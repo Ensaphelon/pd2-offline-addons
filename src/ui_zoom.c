@@ -245,6 +245,10 @@ static void unstretch_point(int *x, int *y)
     *y = (int)floorf(shown.cy + ((float)*y + 0.5f - shown.cy) / shown.s);
 }
 
+/* For item_menu.c's list of runewords, which is drawn as it is rather than with a panel: where a
+   point of D2's is on the screen. */
+void ui_zoom_screen_point(int *x, int *y) { stretch_point(x, y); }
+
 static void update_vis_mouse(void)
 {
     if (!mouse_repointed) return;

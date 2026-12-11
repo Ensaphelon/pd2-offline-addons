@@ -8,12 +8,13 @@
    asks with a packet — which puts the question on the server's thread, where the units may be
    read — and reads what came back on a later frame. */
 
-#define CRAFT_ACTIONS 11         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite,
-                                    11 sockets on a clean base */
+#define CRAFT_ACTIONS 12         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite,
+                                    11 sockets on a clean base, 12 runewords */
 #define CRAFT_ACTION_CORRUPT 8
 #define CRAFT_ACTION_SELL 9
 #define CRAFT_ACTION_FAVORITE 10
 #define CRAFT_ACTION_SOCKET 11
+#define CRAFT_ACTION_RUNEWORD 12 /* never sent: the menu opens its list of runewords (runeword_info) */
 #define CRAFT_FAVORITE_QUERY 0x20 /* not a menu line: "is the hovered item a favourite" (favorites.c) */
 
 typedef struct {
@@ -40,10 +41,41 @@ typedef struct {
     char problem[96];            /* when nothing at all can be done right now */
 } craft_info;
 
+/* The runewords a socketed base takes, answered with the same query as craft_info. */
+#define RUNEWORDS_MAX 128
+
+typedef struct {
+    WORD record;                 /* its RunesTxt row: what craft_runeword asks for */
+    BYTE runes;                  /* how many: the base's sockets */
+    BYTE filled;                 /* of those, already in the base: the first ones, in order */
+    BYTE missing;                /* bit i: rune i is not to be had */
+    BOOL possible;
+    DWORD rune[6];               /* item codes, in order ("r07 ") */
+    WORD have[6];                /* how many of rune i there are: material tab and loose ones */
+    wchar_t name[32];
+    char why[40];                /* when not possible: "missing Ber", "ladder only" */
+} runeword_option;
+
+typedef struct {
+    LONG seq;                    /* changes with every answer */
+    DWORD item_id;
+    int count;                   /* listed */
+    int makeable;
+    int sockets;
+    BOOL cut;                    /* more than RUNEWORDS_MAX fit */
+    char problem[64];            /* what stops every one of them right now ("put down ...") */
+    runeword_option option[RUNEWORDS_MAX];
+} runeword_info;
+
 BOOL craft_ready(void);
 void craft_query(DWORD item_id);
 void craft_request(DWORD item_id, int action);
 BOOL craft_info_get(craft_info *out);
+BOOL craft_runewords_get(runeword_info *out);
+/* Make the runeword of that RunesTxt row in the item: the runes come out of the material tab. */
+void craft_runeword(DWORD item_id, int record);
+/* "Tal" for the rune "r07 ", NULL for anything else. */
+const char *craft_rune_name(DWORD code);
 /* The last craft's outcome, for a line on screen: FALSE when there is none newer than `seen`. */
 BOOL craft_status_get(LONG *seen, char *out, size_t size);
 /* A sale away from a vendor happened since `seen`: the client plays the vendor's sale sound,

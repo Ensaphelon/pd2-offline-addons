@@ -117,7 +117,8 @@ static int base_count, recipe_count;
 
 /* The actions 1..8 (craft.h). */
 static const char *ACTIONS[] = { NULL, "blood", "caster", "hitpower", "safety", "brilliant",
-                                 "bountiful", "vampiric", "corrupt", "sell", "favorite", "socket" };
+                                 "bountiful", "vampiric", "corrupt", "sell", "favorite", "socket",
+                                 "runeword" };
 #define ACTION_CORRUPT 8
 
 static DWORD code4(const char *s)
@@ -344,14 +345,16 @@ static int items_txt_index(DWORD code)
     return -1;
 }
 
-static int material_of(DWORD code)
+/* The same for an ItemsTxt row, as RunesTxt names its runes. */
+static int material_of_row(int index)
 {
     /* Only a success is remembered: at install the item tables are not loaded yet. */
     static int first_misc = -1;
     if (first_misc < 0) first_misc = items_txt_index(code4("elx"));
-    int index = items_txt_index(code);
     return first_misc >= 0 && index >= first_misc ? index - first_misc : -1;
 }
+
+static int material_of(DWORD code) { return material_of_row(items_txt_index(code)); }
 
 /* --- The game's own handlers, called with packets built here ---------------------------------- */
 
@@ -898,6 +901,398 @@ static void sell_on_server(void *game, BYTE *player, BYTE *item)
     else say("sold: +%d gold", gold);
 }
 
+/* --- Runewords ---------------------------------------------------------------------------------
+ *
+ * The user (2026-12-11): when the base fits a runeword, the menu offers the runewords it takes and
+ * makes the chosen one, the runes coming out of the stash's material tab. The list can be long;
+ * the menu may grow wide for it.
+ *
+ * What the game does, read out of D2Game and D2Common (1.13c) and ProjectDiablo.dll (season 14):
+ *
+ *   * A rune goes into a socket by client packet 0x28, [DWORD rune][DWORD item], the rune on the
+ *     cursor. D2Game's handler (+0xCEBD0) wants the rune to be the player's cursor item (mode 4)
+ *     and the item the player's, stored or equipped (mode 0 or 1), and nothing done while the
+ *     player trades with another; its insert (+0xD4A70) wants the item identified and socketed,
+ *     with a socket free. PD2 puts a handler of its own in front (+0x395220): it takes one rune
+ *     off a stack on the cursor, and keeps rules of its own for an equipped item and for one in
+ *     the cube or the stash. The packet table's entry is what is called here, so PD2's handler with it.
+ *   * Once the last socket is filled, the insert asks D2Common #10918 (+0x26BA0) which RunesTxt
+ *     row the item now is and gives it that runeword's properties — unless the row says "server"
+ *     and the game's +0x74 is clear (D2's ladder-only runewords; none of PD2's 119 says so).
+ *   * #10918: no runeword for a magic, set, rare, unique, crafted or tempered item (quality
+ *     4..9), nor a quest item (ItemsTxt +0x12A, which the sale check reads too); only with every
+ *     socket filled, and filled by items. Then the first RunesTxt row (0x120 bytes: +0x80
+ *     complete, +0x81 server, +0x82 its name's string, +0x86 six item types, +0x92 three excluded
+ *     types, +0x98 six runes as ItemsTxt rows) that is complete, has as many runes as the item
+ *     has sockets, the same runes in the order they went in, is of none of the excluded types and
+ *     of one of its types (#10744, which counts a type's parents).
+ *   * A rune comes out of the material tab onto the cursor by client packet 0x42 with only the
+ *     material set, [WORD material][0][0][0][0], which is what a click on the tab sends. PD2's
+ *     handler (+0x395AC0) wants nothing on the cursor and a material tab showing — the craft's
+ *     check, passed the same way, by setting the tab for the length of it — and no cube.
+ *
+ * So the list here is #10918's test, row by row, against the base and the runes already in it;
+ * and the runeword is made with the game's two packets per rune, on the server's thread, one rune
+ * after the other. Everything is planned first: a rune that is not to be had stops it before
+ * anything moves, since a rune once in a socket does not come out. */
+#define D2GAME_ON_SOCKET   0xCEBD0   /* 0x28, 9 bytes */
+#define D2COMMON_RUNES     11032     /* int *__stdcall(void): RunesTxt's row count, its table after it */
+#define D2LANG_TEXT        10003     /* wchar_t *__fastcall(WORD string) */
+#define RUNES_ROW          0x120
+#define RUNES_COMPLETE     0x80
+#define RUNES_SERVER       0x81
+#define RUNES_NAME         0x82
+#define RUNES_TYPES        0x86      /* 6 WORDs */
+#define RUNES_NOT_TYPES    0x92      /* 3 WORDs */
+#define RUNES_RUNES        0x98      /* 6 ints, ItemsTxt rows */
+#define TXT_QUEST          0x12A
+#define ITEM_IDENTIFIED    0x10
+#define ITEM_RUNEWORD      0x4000000
+#define GAME_SERVER_WORDS  0x74
+#define INV_SIGNATURE      0x01020304
+#define RUNEWORD_BUTTON    0x7B00    /* + the RunesTxt row: 0x7B00..0x7CFF */
+#define RUNEWORD_ROWS      0x200
+
+typedef int *(__stdcall *runes_fn)(void);
+typedef wchar_t *(__fastcall *text_fn)(WORD string);
+static runes_fn runes_table;
+static text_fn locale_text;
+static BYTE *d2game;
+
+static const char *const RUNE_NAMES[] = {
+    "El", "Eld", "Tir", "Nef", "Eth", "Ith", "Tal", "Ral", "Ort", "Thul", "Amn", "Sol", "Shael",
+    "Dol", "Hel", "Io", "Lum", "Ko", "Fal", "Lem", "Pul", "Um", "Mal", "Ist", "Gul", "Vex", "Ohm",
+    "Lo", "Sur", "Ber", "Jah", "Cham", "Zod" };
+
+/* "Tal" for "r07 "; NULL for anything that is not one of the 33 runes. */
+const char *craft_rune_name(DWORD code)
+{
+    char c[5];
+    code_text(code, c);
+    if (c[0] != 'r' || c[1] < '0' || c[1] > '9' || c[2] < '0' || c[2] > '9' || c[3]) return NULL;
+    int n = (c[1] - '0') * 10 + (c[2] - '0');
+    return n >= 1 && n <= 33 ? RUNE_NAMES[n - 1] : NULL;
+}
+
+static void rune_label(DWORD code, char out[8])
+{
+    const char *name = craft_rune_name(code);
+    if (name) { _snprintf(out, 8, "%s", name); out[7] = '\0'; }
+    else code_text(code, out);
+}
+
+static BYTE *runes_row(int record)
+{
+    int *t = runes_table ? runes_table() : NULL;
+    BYTE *table = t ? *(BYTE **)(t + 1) : NULL;
+    return table && record >= 0 && record < t[0] ? table + record * RUNES_ROW : NULL;
+}
+
+static DWORD code_of_row(int index)
+{
+    BYTE *txt = item_text && index >= 0 ? item_text((DWORD)index) : NULL;
+    return txt ? *(DWORD *)(txt + 0x80) : 0;
+}
+
+static void name_of_row(BYTE *row, wchar_t *out, size_t size)
+{
+    const wchar_t *name = locale_text ? locale_text(*(WORD *)(row + RUNES_NAME)) : NULL;
+    wcsncpy(out, name && name[0] ? name : L"?", size - 1);
+    out[size - 1] = 0;
+}
+
+static BYTE *cursor_item(BYTE *player)
+{
+    BYTE *inv = *(BYTE **)(player + UNIT_INVENTORY);
+    return inv ? *(BYTE **)(inv + INV_CURSOR) : NULL;
+}
+
+/* PD2's socket handler (+0x395220) refuses an item that is worn — page 1 or 0xFF, a body slot that
+   is not the weapon swap's (+0x382BD0) — while the player's +0x269 is up, the flag its sale rule
+   for charms reads too. */
+#define ITEMDATA_BODY 0x44
+
+static BOOL worn_refused(BYTE *player, BYTE *item)
+{
+    BYTE *pdata = *(BYTE **)(player + UNIT_DATA), *data = data_of(item);
+    BYTE page = data[DATA_PAGE], body = data[ITEMDATA_BODY];
+    return pdata && *(DWORD *)(pdata + PDATA_PD2_CHARMS) && (page == 1 || page == 0xFF)
+        && body != 0 && body != 11 && body != 12;
+}
+
+/* The base's sockets, and what is in them: the ItemsTxt rows, in the order they went in. */
+typedef struct { int sockets, filled; int in[6]; } socket_state;
+
+static int filled_count(BYTE *item)
+{
+    BYTE *inv = *(BYTE **)(item + UNIT_INVENTORY);
+    int n = 0;
+    if (inv && *(DWORD *)inv == INV_SIGNATURE)
+        for (BYTE *it = *(BYTE **)(inv + INV_FIRST); it && n < 16; it = next_item(it)) n++;
+    return n;
+}
+
+/* Why this item takes no runeword at all, or NULL, with its sockets read into s. */
+static const char *runeword_base(BYTE *item, socket_state *s)
+{
+    memset(s, 0, sizeof *s);
+    BYTE *data = data_of(item), *txt = item_text ? item_text(*(DWORD *)(item + UNIT_TXT)) : NULL;
+    DWORD quality = *(DWORD *)data, flags = *(DWORD *)(data + ITEMDATA_FLAGS);
+    if (quality >= 4 && quality <= 9) return "not a normal or superior item";
+    if (!txt || txt[TXT_QUEST]) return "a quest item";
+    if (!(flags & ITEM_SOCKETED)) return "no sockets";
+    if (flags & ITEM_RUNEWORD) return "already a runeword";
+    s->sockets = unit_stat ? (int)unit_stat(item, STAT_SOCKETS, 0) : 0;
+    if (s->sockets < 1 || s->sockets > 6) return "no sockets";
+    BYTE *inv = *(BYTE **)(item + UNIT_INVENTORY);
+    if (inv && *(DWORD *)inv == INV_SIGNATURE)
+        for (BYTE *it = *(BYTE **)(inv + INV_FIRST); it; it = next_item(it)) {
+            if (*(DWORD *)it != 4 || s->filled >= s->sockets) return "its sockets are full";
+            s->in[s->filled++] = (int)*(DWORD *)(it + UNIT_TXT);
+        }
+    if (s->filled >= s->sockets) return "its sockets are full";
+    if (!(flags & ITEM_IDENTIFIED)) return "not identified";
+    return NULL;
+}
+
+/* #10918's test for one row, the sockets still to be filled taken as filled the row's way. */
+static BOOL row_fits(BYTE *row, BYTE *item, const socket_state *s)
+{
+    if (!row[RUNES_COMPLETE]) return FALSE;
+    const int *runes = (const int *)(row + RUNES_RUNES);
+    int n = 0;
+    while (n < 6 && runes[n] > 0) n++;
+    if (n != s->sockets) return FALSE;
+    for (int i = 0; i < s->filled; i++)
+        if (runes[i] != s->in[i]) return FALSE;
+    const short *not_types = (const short *)(row + RUNES_NOT_TYPES);
+    for (int i = 0; i < 3 && not_types[i]; i++)
+        if (is_type(item, (DWORD)(int)not_types[i])) return FALSE;
+    const short *types = (const short *)(row + RUNES_TYPES);
+    for (int i = 0; i < 6 && types[i]; i++)
+        if (is_type(item, (DWORD)(int)types[i])) return TRUE;
+    return FALSE;
+}
+
+static BOOL server_only(void *game, BYTE *row)
+{
+    return row[RUNES_SERVER] && !*(DWORD *)((BYTE *)game + GAME_SERVER_WORDS);
+}
+
+/* A single rune lying in the inventory, not one already planned: picked up, it goes in as it is.
+   A stack is left alone — the game would put the whole stack on the cursor. */
+static BOOL loose_rune(BYTE *it, DWORD code)
+{
+    return page_of(it) == PAGE_INVENTORY && *(DWORD *)(it + UNIT_MODE) == 0 && code_of(it) == code
+        && (!unit_stat || unit_stat(it, STAT_QUANTITY, 0) <= 1);
+}
+
+static int rune_have(BYTE *player, int index, DWORD code)
+{
+    int m = material_of_row(index), n = m >= 0 ? material_count(player, m) : 0;
+    for (BYTE *it = first_item(player); it; it = next_item(it)) n += loose_rune(it, code);
+    return n;
+}
+
+/* Where a rune comes from: the material tab first (the user's "from my stash"), then one lying
+   loose in the inventory. */
+static BOOL plan_rune(BYTE *player, int index, const source *taken, int n_taken, source *out)
+{
+    out->code = code_of_row(index);
+    out->item = NULL;
+    out->material = -1;
+    int m = material_of_row(index);
+    if (m >= 0) {
+        int used = 0;
+        for (int j = 0; j < n_taken; j++) used += taken[j].material == m;
+        if (material_count(player, m) > used) { out->material = m; return TRUE; }
+    }
+    for (BYTE *it = first_item(player); it; it = next_item(it)) {
+        if (!loose_rune(it, out->code)) continue;
+        BOOL used = FALSE;
+        for (int j = 0; j < n_taken; j++) used |= taken[j].item == it;
+        if (!used) { out->item = it; return TRUE; }
+    }
+    return FALSE;
+}
+
+static runeword_info words, words_next;
+static volatile LONG words_seq;
+
+/* The runewords the item takes, for the menu: answered with the craft query (query_on_server). */
+static void runewords_answer(void *game, BYTE *player, BYTE *item, DWORD item_id)
+{
+    runeword_info *a = &words_next;
+    memset(a, 0, sizeof *a);
+    a->item_id = item_id;
+    socket_state s;
+    int *t = runes_table ? runes_table() : NULL;
+    BYTE *table = t ? *(BYTE **)(t + 1) : NULL;
+    if (item && data_of(item) && table && is_type && item_text && !runeword_base(item, &s)) {
+        a->sockets = s.sockets;
+        for (int r = 0; r < t[0] && r < RUNEWORD_ROWS; r++) {
+            BYTE *row = table + r * RUNES_ROW;
+            if (!row_fits(row, item, &s)) continue;
+            if (a->count >= RUNEWORDS_MAX) { a->cut = TRUE; break; }
+            runeword_option *o = &a->option[a->count++];
+            const int *runes = (const int *)(row + RUNES_RUNES);
+            o->record = (WORD)r;
+            o->runes = (BYTE)s.sockets;
+            o->filled = (BYTE)s.filled;
+            name_of_row(row, o->name, sizeof o->name / sizeof o->name[0]);
+            char missing[40] = "";
+            DWORD listed[6];
+            int n_listed = 0;
+            for (int i = 0; i < s.sockets; i++) {
+                o->rune[i] = code_of_row(runes[i]);
+                if (i < s.filled) continue;
+                int have = rune_have(player, runes[i], o->rune[i]), wanted = 0;
+                o->have[i] = (WORD)(have > 0xFFFF ? 0xFFFF : have);
+                for (int j = s.filled; j <= i; j++) wanted += runes[j] == runes[i];
+                if (have >= wanted) continue;
+                o->missing |= (BYTE)(1 << i);
+                BOOL said = FALSE;
+                for (int j = 0; j < n_listed; j++) said |= listed[j] == o->rune[i];
+                if (said) continue;
+                listed[n_listed++] = o->rune[i];
+                char label[8];
+                rune_label(o->rune[i], label);
+                size_t used = strlen(missing);
+                if (used + strlen(label) + 3 < sizeof missing)
+                    _snprintf(missing + used, sizeof missing - used, "%s%s", used ? ", " : "", label);
+            }
+            if (missing[0]) _snprintf(o->why, sizeof o->why, "missing %s", missing);
+            else if (server_only(game, row)) _snprintf(o->why, sizeof o->why, "ladder only");
+            o->why[sizeof o->why - 1] = '\0';
+            o->possible = !o->why[0];
+            a->makeable += o->possible;
+        }
+    }
+    if (cursor_item(player)) _snprintf(a->problem, sizeof a->problem, "put down what is on the cursor");
+    else if (a->count && worn_refused(player, item))
+        _snprintf(a->problem, sizeof a->problem, "take it off first: PD2 sockets no worn item");
+    a->seq = InterlockedIncrement(&words_seq);
+    memcpy(&words, a, sizeof words);
+}
+
+static int rune_to_cursor(void *game, void *player, int material)
+{
+    BYTE p[7] = { 0x42, (BYTE)material, (BYTE)(material >> 8), 0, 0, 0, 0 };
+    return on_material(game, player, p, sizeof p);
+}
+
+/* The handler the packet table holds now: PD2's, which calls D2Game's. */
+static int rune_into(void *game, void *player, DWORD rune, DWORD item)
+{
+    packet_fn handler = *(packet_fn *)(d2game + D2GAME_PACKETS + 0x28 * 8);
+    BYTE p[9] = { 0x28 };
+    memcpy(p + 1, &rune, 4);
+    memcpy(p + 5, &item, 4);
+    return handler(game, player, p, sizeof p);
+}
+
+static void runeword_on_server(void *game, BYTE *player, DWORD item_id, int record)
+{
+    BYTE *item = find_unit(game, item_id, 4);
+    if (!item || !data_of(item) || !owned(player, item)) { say("runeword: no such item of yours"); return; }
+    if (!runes_table || !is_type || !d2game) { say("runewords are off"); return; }
+    if (cursor_item(player)) { say("put down what is on the cursor first"); return; }
+    if (worn_refused(player, item)) { say("take it off first: PD2 sockets no worn item"); return; }
+    socket_state s;
+    const char *why = runeword_base(item, &s);
+    if (why) { say("no runeword: %s", why); return; }
+    BYTE *row = runes_row(record);
+    if (!row || !row_fits(row, item, &s)) { say("that runeword does not fit this item"); return; }
+    wchar_t wide[32];
+    char name[32];
+    name_of_row(row, wide, 32);
+    _snprintf(name, sizeof name, "%ls", wide);
+    name[sizeof name - 1] = '\0';
+    if (server_only(game, row)) { say("%s: ladder only", name); return; }
+
+    /* Plan. */
+    const int *runes = (const int *)(row + RUNES_RUNES);
+    int n = s.sockets - s.filled;
+    source plan[6];
+    char list[64] = "";
+    for (int i = 0; i < n; i++) {
+        char label[8];
+        if (!plan_rune(player, runes[s.filled + i], plan, i, &plan[i])) {
+            rune_label(plan[i].code, label);
+            say("%s: no %s to be had -- nothing was used", name, label);
+            return;
+        }
+        rune_label(plan[i].code, label);
+        size_t used = strlen(list);
+        _snprintf(list + used, sizeof list - used, "%s%s%s", used ? " " : "", label, plan[i].item ? "(inv)" : "");
+        list[sizeof list - 1] = '\0';
+    }
+    int page = page_of(item);
+    log_line("runeword: %s (row %d) into item %lu (page %d, %d sockets, %d filled): %s", name, record,
+             (unsigned long)item_id, page, s.sockets, s.filled, list);
+
+    BYTE *pdata = *(BYTE **)(player + UNIT_DATA);
+    DWORD tab_was = pdata ? *(DWORD *)(pdata + PDATA_STASH_TAB) : 0;
+    BOOL tab_set = FALSE;
+    for (int i = 0; i < n && pdata && !tab_set; i++)
+        if (plan[i].material >= 0 && (tab_was < FIRST_MATERIAL_TAB || tab_was > LAST_MATERIAL_TAB)) {
+            *(DWORD *)(pdata + PDATA_STASH_TAB) = FIRST_MATERIAL_TAB;
+            tab_set = TRUE;
+        }
+
+    /* Act, one rune at a time. */
+    int went = 0;
+    char failed[96] = "";
+    for (int i = 0; i < n; i++) {
+        char label[8];
+        rune_label(plan[i].code, label);
+        BYTE *rune;
+        if (plan[i].material >= 0) {
+            int had = material_count(player, plan[i].material);
+            int r = rune_to_cursor(game, player, plan[i].material);
+            rune = cursor_item(player);
+            char held[5] = "-";
+            if (rune) code_text(code_of(rune), held);
+            log_line("runeword: %s from the material tab (#%d) -> %d, count %d -> %d, cursor '%s' mode %ld",
+                     label, plan[i].material, r, had, material_count(player, plan[i].material), held,
+                     rune ? (long)*(DWORD *)(rune + UNIT_MODE) : -1L);
+        } else {
+            int r = pick(game, player, id_of(plan[i].item));
+            rune = cursor_item(player);
+            log_line("runeword: %s from the inventory (item %lu) -> %d, %s", label,
+                     (unsigned long)id_of(plan[i].item), r, rune == plan[i].item ? "on the cursor" : "NOT on the cursor");
+            if (rune != plan[i].item) rune = NULL;
+        }
+        if (!rune || code_of(rune) != plan[i].code) {
+            _snprintf(failed, sizeof failed, rune ? "something else than %s came onto the cursor"
+                                                  : "no %s came out", label);
+            break;
+        }
+        DWORD rune_id = id_of(rune);
+        int before = filled_count(item);
+        int r = rune_into(game, player, rune_id, item_id);
+        int after = filled_count(item);
+        BOOL in = after == before + 1 && !cursor_item(player);
+        log_line("runeword: %s (item %lu) into the socket -> %d, filled %d -> %d%s", label,
+                 (unsigned long)rune_id, r, before, after, in ? "" : "  -- NOT IN");
+        if (!in) {
+            _snprintf(failed, sizeof failed, "%s would not go in and is on the cursor", label);
+            break;
+        }
+        went++;
+    }
+    if (tab_set) *(DWORD *)(pdata + PDATA_STASH_TAB) = tab_was;
+
+    item = find_unit(game, item_id, 4);
+    BOOL made = item && data_of(item) && (*(DWORD *)(data_of(item) + ITEMDATA_FLAGS) & ITEM_RUNEWORD);
+    failed[sizeof failed - 1] = '\0';
+    log_line("runeword: %d of %d runes in, %s", went, n, made ? "a runeword" : "no runeword");
+    if (made) say("%s: done", name);
+    else if (!failed[0]) say("%s: the runes are in, but the game made no runeword of them", name);
+    else if (!went) say("%s: %s -- nothing was socketed", name, failed);
+    else say("%s: %d of %d runes went in; %s", name, went, n, failed);
+}
+
 /* What the menu may offer for this item: each recipe with what it needs and how many of each there
    are, and corruption. Same rules as the craft itself, so what is offered is what will work. */
 static int have_of(BYTE *player, DWORD code, BYTE *target)
@@ -928,6 +1323,7 @@ static void query_on_server(void *game, BYTE *player, DWORD item_id)
     memset(&a, 0, sizeof a);
     a.item_id = item_id;
     BYTE *item = find_unit(game, item_id, 4);
+    runewords_answer(game, player, item, item_id);
     if (!item || !data_of(item)) {
         _snprintf(a.problem, sizeof a.problem, "no such item");
     } else {
@@ -979,6 +1375,22 @@ static void query_on_server(void *game, BYTE *player, DWORD item_id)
                 o->possible = !o->why[0];
             }
         }
+        {
+            /* Runewords: one line that opens their list, answered alongside (runewords_answer). */
+            if (words_next.count) {
+                craft_option *o = &a.option[a.count++];
+                memset(o, 0, sizeof *o);
+                o->action = CRAFT_ACTION_RUNEWORD;
+                _snprintf(o->family, sizeof o->family, "runeword");
+                if (words_next.makeable)
+                    _snprintf(o->effect, sizeof o->effect, "%d fit, %d can be made", words_next.count,
+                              words_next.makeable);
+                else
+                    _snprintf(o->effect, sizeof o->effect, "%d fit, none can be made now", words_next.count);
+                o->effect[sizeof o->effect - 1] = '\0';
+                o->possible = TRUE;
+            }
+        }
         for (int action = 1; action <= CRAFT_ACTION_CORRUPT; action++) {
             craft_option *o = &a.option[a.count];
             memset(o, 0, sizeof *o);
@@ -1028,6 +1440,11 @@ static int __fastcall on_button(void *game, void *player, const BYTE *pkt, DWORD
 {
     if (size == 7 && pkt) {
         WORD button = *(const WORD *)(pkt + 1);
+        if (button >= RUNEWORD_BUTTON && button < RUNEWORD_BUTTON + RUNEWORD_ROWS) {
+            DWORD id = ((DWORD)*(const WORD *)(pkt + 3) << 16) | *(const WORD *)(pkt + 5);
+            runeword_on_server(game, (BYTE *)player, id, button - RUNEWORD_BUTTON);
+            return 0;
+        }
         if ((button & 0xFF00) == CRAFT_BUTTON) {
             DWORD id = ((DWORD)*(const WORD *)(pkt + 3) << 16) | *(const WORD *)(pkt + 5);
             int action = button & 0xFF;
@@ -1054,17 +1471,34 @@ static int __fastcall on_button(void *game, void *player, const BYTE *pkt, DWORD
 
 /* --- Client side: what the menu calls ------------------------------------------------------- */
 
-static void send_button(DWORD item_id, int action)
+static void send_raw(DWORD item_id, WORD button)
 {
     BYTE p[7] = { 0x4F };
-    WORD button = (WORD)(CRAFT_BUTTON | action), hi = (WORD)(item_id >> 16), lo = (WORD)item_id;
+    WORD hi = (WORD)(item_id >> 16), lo = (WORD)item_id;
     memcpy(p + 1, &button, 2);
     memcpy(p + 3, &hi, 2);
     memcpy(p + 5, &lo, 2);
     send_packet(sizeof p, 1, p);
 }
 
+static void send_button(DWORD item_id, int action) { send_raw(item_id, (WORD)(CRAFT_BUTTON | action)); }
+
 BOOL craft_ready(void) { return send_packet && real_on_button; }
+
+void craft_runeword(DWORD item_id, int record)
+{
+    if (!craft_ready() || record < 0 || record >= RUNEWORD_ROWS) return;
+    log_line("runeword: asked for row %d on item %lu", record, (unsigned long)item_id);
+    send_raw(item_id, (WORD)(RUNEWORD_BUTTON + record));
+}
+
+BOOL craft_runewords_get(runeword_info *out)
+{
+    LONG seq = words_seq;
+    if (!seq) return FALSE;
+    memcpy(out, &words, sizeof *out);
+    return out->seq == seq && words_seq == seq;
+}
 
 void craft_send(DWORD item_id, int action) { if (craft_ready()) send_button(item_id, action); }
 
@@ -1165,6 +1599,24 @@ BOOL craft_install(void)
     if (!item_text || !send_packet) {
         log_line("craft: a D2 export is missing -- off");
         return TRUE;
+    }
+    {
+        /* Runewords: RunesTxt through #11032 (mov eax, the row count's address; ret) and the names
+           through D2Lang #10003, each only if it is the routine read; the socket packet's
+           handler is read out of the table when it is used, PD2's being put there at its start. */
+        BYTE *rows = (BYTE *)(void *)GetProcAddress(common, (LPCSTR)(DWORD_PTR)D2COMMON_RUNES);
+        HMODULE lang = GetModuleHandleA("D2Lang.dll");
+        static const BYTE TEXT_OPENS[] = { 0x56, 0x8B, 0xF1, 0x66, 0x81, 0xFE, 0x20, 0x4E };
+        BYTE *text = lang ? (BYTE *)(void *)GetProcAddress(lang, (LPCSTR)(DWORD_PTR)D2LANG_TEXT) : NULL;
+        if (text && memcmp(text, TEXT_OPENS, sizeof TEXT_OPENS) == 0) locale_text = (text_fn)(void *)text;
+        if (rows && rows[0] == 0xB8 && rows[5] == 0xC3 && is_type
+            && *(void **)(g + D2GAME_PACKETS + 0x28 * 8) != NULL) {
+            runes_table = (runes_fn)(void *)rows;
+            d2game = g;
+        } else {
+            log_line("craft: D2Common's RunesTxt routine is not the one read -- no runewords in the menu");
+        }
+        if (!locale_text) log_line("craft: D2Lang's string routine is not the one read -- runewords go unnamed");
     }
 
     /* Each check against the bytes this was read from: a PD2 update moves code, and a call into
