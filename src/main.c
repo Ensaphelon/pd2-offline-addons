@@ -58,6 +58,9 @@ void object_guard_install(void);
 BOOL craft_install(void);
 BOOL item_menu_install(void);
 
+/* Favourite items, shared with pd2-holy-inventory: see favorites.c. */
+BOOL favorites_install(void);
+
 /* A flight recorder for the controller, on when pad-trace.cfg says so: see pad_trace.c. */
 void pad_trace_init(void *module);
 BOOL pad_trace_install(void);
@@ -138,6 +141,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
     BOOL trace_hooked = FALSE;
     BOOL craft_hooked = FALSE;
     BOOL menu_ready = FALSE;
+    BOOL favorites_ready = FALSE;
 
     for (;;) {
         menu_watch();
@@ -154,6 +158,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
         if (!trace_hooked) trace_hooked = pad_trace_install();
         if (!craft_hooked) craft_hooked = craft_install();
         if (!menu_ready) menu_ready = item_menu_install();
+        if (!favorites_ready) favorites_ready = favorites_install();
         pad_trace_tick();
 
         /* beam.txt is re-read while the game runs, so the light can be tuned by editing a line

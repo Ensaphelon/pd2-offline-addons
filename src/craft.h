@@ -8,9 +8,11 @@
    asks with a packet — which puts the question on the server's thread, where the units may be
    read — and reads what came back on a later frame. */
 
-#define CRAFT_ACTIONS 9          /* 1..7 the recipe families, 8 corruption, 9 selling */
+#define CRAFT_ACTIONS 10         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite */
 #define CRAFT_ACTION_CORRUPT 8
 #define CRAFT_ACTION_SELL 9
+#define CRAFT_ACTION_FAVORITE 10
+#define CRAFT_FAVORITE_QUERY 0x20 /* not a menu line: "is the hovered item a favourite" (favorites.c) */
 
 typedef struct {
     DWORD code;                  /* the ingredient's item code ("r10 ", "jewf", ...) */
@@ -45,5 +47,15 @@ BOOL craft_status_get(LONG *seen, char *out, size_t size);
 /* A sale away from a vendor happened since `seen`: the client plays the vendor's sale sound,
    which at a vendor comes with the trade packet that no sale away from one has. */
 BOOL craft_sale_sound_get(LONG *seen);
+/* The button packet with any action, and an item's base code: for favorites.c. */
+void craft_send(DWORD item_id, int action);
+void craft_code_text(BYTE *item, char out[5]);
+
+/* favorites.c */
+BOOL favorites_is(BYTE *item);
+BOOL favorites_toggle(BYTE *item);
+void favorites_answer(BYTE *item, DWORD id);
+void favorites_hover(DWORD id);
+BOOL favorites_install(void);
 
 #endif

@@ -112,7 +112,7 @@ static int base_count, recipe_count;
 
 /* The actions 1..8 (craft.h). */
 static const char *ACTIONS[] = { NULL, "blood", "caster", "hitpower", "safety", "brilliant",
-                                 "bountiful", "vampiric", "corrupt", "sell" };
+                                 "bountiful", "vampiric", "corrupt", "sell", "favorite" };
 #define ACTION_CORRUPT 8
 
 static DWORD code4(const char *s)
@@ -835,6 +835,15 @@ static void query_on_server(void *game, BYTE *player, DWORD item_id)
         BOOL corrupted = unit_stat && unit_stat(item, STAT_CORRUPTED, 0) != 0;
         const corrupt_row *corruption = corrupted ? NULL : corruption_for(category);
         {
+            /* Favourite first: any item can be one (favorites.c). */
+            craft_option *o = &a.option[a.count++];
+            memset(o, 0, sizeof *o);
+            o->action = CRAFT_ACTION_FAVORITE;
+            BOOL yes = favorites_is(item);
+            _snprintf(o->family, sizeof o->family, "%s", yes ? "unfavorite" : "favorite");
+            o->possible = TRUE;
+        }
+        {
             craft_option *o = &a.option[a.count];
             memset(o, 0, sizeof *o);
             o->action = CRAFT_ACTION_SELL;
@@ -904,6 +913,17 @@ static int __fastcall on_button(void *game, void *player, const BYTE *pkt, DWORD
             int action = button & 0xFF;
             BYTE *item = action == CRAFT_ACTION_SELL ? find_unit(game, id, 4) : NULL;
             if (action == 0) query_on_server(game, (BYTE *)player, id);
+            else if (action == CRAFT_FAVORITE_QUERY) {
+                BYTE *it = find_unit(game, id, 4);
+                favorites_answer(it && data_of(it) ? it : NULL, id);
+            } else if (action == CRAFT_ACTION_FAVORITE) {
+                BYTE *it = find_unit(game, id, 4);
+                if (it && data_of(it)) {
+                    BOOL now = favorites_toggle(it);
+                    favorites_answer(it, id);
+                    say(now ? "favourite" : "not a favourite any more");
+                }
+            }
             else if (action == CRAFT_ACTION_SELL) { if (item && data_of(item)) sell_on_server(game, (BYTE *)player, item); }
             else craft_on_server(game, (BYTE *)player, id, action);
             return 0;
@@ -925,6 +945,10 @@ static void send_button(DWORD item_id, int action)
 }
 
 BOOL craft_ready(void) { return send_packet && real_on_button; }
+
+void craft_send(DWORD item_id, int action) { if (craft_ready()) send_button(item_id, action); }
+
+void craft_code_text(BYTE *item, char out[5]) { code_text(code_of(item), out); }
 
 void craft_query(DWORD item_id) { if (craft_ready()) send_button(item_id, 0); }
 

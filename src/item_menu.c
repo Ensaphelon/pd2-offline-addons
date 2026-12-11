@@ -176,10 +176,15 @@ static void move(int step)
     if (n) chosen = (chosen + step + n) % n;
 }
 
-/* What the cube's state (no cube, not empty, ...) stops: the crafts, not a sale. */
+/* What the cube's state (no cube, not empty, ...) stops: the crafts, not a sale or a favourite. */
+static BOOL needs_cube(int action)
+{
+    return action != CRAFT_ACTION_SELL && action != CRAFT_ACTION_FAVORITE;
+}
+
 static BOOL blocked(const craft_option *o)
 {
-    return !o->possible || (shown.problem[0] && o->action != CRAFT_ACTION_SELL);
+    return !o->possible || (shown.problem[0] && needs_cube(o->action));
 }
 
 static void make(void)
@@ -421,6 +426,11 @@ void item_menu_draw(void)
 
     if (craft_sale_sound_get(&sales_heard) && play_sound_fn) call_play_sound(play_sound_fn, SOUND_SOLD);
 
+    {
+        BYTE *h = hovered();
+        favorites_hover(h ? *(DWORD *)(h + 0x0C) : 0);
+    }
+
     char said[128];
     if (craft_status_get(&status_seen, said, sizeof said)) {
         _snwprintf(toast, 128, L"%hs", said);
@@ -461,7 +471,8 @@ void item_menu_draw(void)
     BOOL nothing = have_info && shown.count == 0;
     int rows = !have_info || nothing ? 1 : shown.count;
     BOOL crafts = FALSE;
-    for (int i = 0; have_info && i < shown.count; i++) crafts |= shown.option[i].action != CRAFT_ACTION_SELL;
+    for (int i = 0; have_info && i < shown.count; i++)
+        crafts |= needs_cube(shown.option[i].action);
     BOOL problem = have_info && !nothing && crafts && shown.problem[0];
 
     /* Columns: the name, three ingredients, then what the line adds. */
@@ -520,7 +531,9 @@ void item_menu_draw(void)
             wchar_t name[24];
             capitalised(o->family, name, 24);
             int colour = !can ? GREY : i == chosen ? WHITE
-                       : o->action == CRAFT_ACTION_CORRUPT ? RED : o->action == CRAFT_ACTION_SELL ? GOLD : ORANGE;
+                       : o->action == CRAFT_ACTION_CORRUPT ? RED : o->action == CRAFT_ACTION_SELL ? GOLD
+                       : o->action == CRAFT_ACTION_FAVORITE ? YELLOW
+                       : ORANGE;
             text_at(name, x + 12, cy + (row - line) / 2, colour, line);
             for (int k = 0; k < o->needs; k++) {
                 int cx = x + name_w + 12 + k * need_w;
