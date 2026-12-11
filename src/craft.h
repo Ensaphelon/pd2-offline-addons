@@ -8,10 +8,12 @@
    asks with a packet — which puts the question on the server's thread, where the units may be
    read — and reads what came back on a later frame. */
 
-#define CRAFT_ACTIONS 10         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite */
+#define CRAFT_ACTIONS 11         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite,
+                                    11 sockets on a clean base */
 #define CRAFT_ACTION_CORRUPT 8
 #define CRAFT_ACTION_SELL 9
 #define CRAFT_ACTION_FAVORITE 10
+#define CRAFT_ACTION_SOCKET 11
 #define CRAFT_FAVORITE_QUERY 0x20 /* not a menu line: "is the hovered item a favourite" (favorites.c) */
 
 typedef struct {

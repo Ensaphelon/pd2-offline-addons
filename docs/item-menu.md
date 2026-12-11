@@ -1,6 +1,6 @@
 # Item menu
 
-Hover over an item and press LB on the pad (the front bumper) or ~ on the keyboard. A menu opens beside the item with what can be done to it right there: craft it with each of its recipes, corrupt it, or sell it. Nothing has to be carried to the cube, the stash or a vendor first.
+Hover over an item and press LB on the pad (the front bumper) or ~ on the keyboard. A menu opens beside the item with what can be done to it right there: craft it with each of its recipes, put sockets in a clean base, corrupt it, or sell it. Nothing has to be carried to the cube, the stash or a vendor first.
 
 The crafts and corruption are [Craft from the item](craft-from-item.md); this page is the menu, and selling.
 
@@ -11,6 +11,7 @@ The menu opens over an item in a panel: the inventory, the cube or the stash.
 - **Rows.** Only what can be done to this item is listed; an item with nothing gets "No actions available".
   - Sell comes first, with the price. It is left out for an item the game will not buy.
   - Then one line per recipe family the item's type has: the family name, its three ingredients drawn as the game's own inventory pictures, each with how many there are to take, and what the recipe is sure to add, with its ranges.
+  - A clean base instead gets Socket: a normal or superior weapon, body armour, helm, shield or quiver with no sockets yet. It shows the cube's socket recipe for that type and how many sockets it can give this item. See [Sockets on a clean base](craft-from-item.md#sockets-on-a-clean-base).
   - The last line is Corrupt, with its Worldstone Shard and the chance of no outcome. An item already corrupted has no Corrupt line.
 - **Colours.** A line that cannot be done is grey, with the reason in place of what it adds, and a missing ingredient's count is red. Anything that blocks every craft is written in red at the top: no cube, the cube in the stash away from it, the cube not empty, or something on the cursor. None of that stops a sale.
 - **Controls.** Up and down (D-pad or arrows) or the mouse choose a line, and A, Enter or a click does it. Y on the pad (triangle on a PlayStation pad) or Space sells at once, whichever line is chosen. B, LB, Esc or ~ close the menu.

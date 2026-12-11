@@ -9,6 +9,7 @@ pd2-holy-inventory already builds from the game's own tables, so this only resha
     recipe <category> <family> <rune code> <gem code>
     mods <category> <family> <short text to the end of the line>
     corrupt <category> <brick percent>
+    socket <category> <qualities> <ingredient> <ingredient> <ingredient> <min> <max>
 
 Weapons and quivers are not in the catalog — the site leaves them out for reasons of its own (a
 corruption table split by weapon class, a damage readout it lacks), neither of which matters to
@@ -181,6 +182,59 @@ def weapon_lines(archive: Path) -> list[str]:
     return lines
 
 
+# CubeMain's quality words for the base of a socket recipe, and the ItemData quality each is.
+SOCKET_QUALITIES = {"nor": 2, "hiq": 3}
+
+
+def socket_lines(archive: Path) -> list[str]:
+    """The cube's socket recipes for a clean base (user, 2026-11-27: "only on a clean base").
+
+    These are the CubeMain rows that hand back the same item ("useitem") with a random number of
+    sockets and nothing else ("sock" the only mod), and whose base has to be normal or superior and
+    have no sockets yet ("nor"/"hiq" with "nos") — Tal + Thul + Perfect Topaz for body armour, and
+    so on. Larzuk's Puzzlebox (one ingredient, any quality) and the corruptions are not these.
+
+        socket <type> <qualities> <ingredient> <ingredient> <ingredient> <min> <max>
+    """
+    found: dict[str, dict] = {}
+    for row in table(archive, "cubemain"):
+        if row.get("enabled") != "1" or row.get("output", "").strip('"') != "useitem":
+            continue
+        mods = [row.get(f"mod {i}", "") for i in range(1, 6)]
+        if "sock" not in mods or any(m and m != "sock" for m in mods):
+            continue
+        first = tokens(row.get("input 1", ""))
+        words = set(first[1:])
+        if not first or "nos" not in words or not words - {"nos"} or words - {"nos"} - set(SOCKET_QUALITIES):
+            continue
+        ins = []
+        for i in range(2, 8):
+            parts = tokens(row.get(f"input {i}", ""))
+            if not parts:
+                continue
+            if set(parts[1:]) - {"qty=1"}:
+                raise SystemExit(f"socket recipe for {first[0]}: an ingredient taken more than once: {parts}")
+            code = parts[0]
+            if code in GEM_GROUPS:
+                ins.append(GEM_GROUPS[code])
+            elif code.startswith("r") and code[1:3].isdigit():
+                ins.append(code[:3])
+            else:
+                ins.append(code)
+        if len(ins) != 3:
+            raise SystemExit(f"socket recipe for {first[0]}: {len(ins)} ingredients, the menu shows three")
+        k = mods.index("sock") + 1
+        lo, hi = int(row.get(f"mod {k} min") or 0), int(row.get(f"mod {k} max") or 0)
+        entry = found.setdefault(first[0], {"qualities": set(), "ins": ins, "lo": lo, "hi": hi})
+        if (entry["ins"], entry["lo"], entry["hi"]) != (ins, lo, hi):
+            raise SystemExit(f"two different socket recipes for {first[0]}: the menu offers one")
+        entry["qualities"].update(SOCKET_QUALITIES[w] for w in words - {"nos"})
+    return [
+        f"socket {root} {''.join(str(q) for q in sorted(e['qualities']))} {' '.join(e['ins'])} {e['lo']} {e['hi']}"
+        for root, e in found.items()
+    ]
+
+
 def build(catalog: dict) -> list[str]:
     lines = ["# Written by tools/make_craft_table.py from the Craft Center catalog."]
     for category in catalog["categories"]:
@@ -203,11 +257,12 @@ def main() -> None:
     source = sys.argv[1] if len(sys.argv) > 1 else None
     out = Path(sys.argv[2] if len(sys.argv) > 2 else "craft.txt")
     archive = Path(sys.argv[3]) if len(sys.argv) > 3 else DEFAULT_MPQ
-    lines = build(load(source)) + weapon_lines(archive)
+    lines = build(load(source)) + weapon_lines(archive) + socket_lines(archive)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {out}: {sum(l.startswith('recipe') for l in lines)} recipes, "
           f"{sum(l.startswith('base') for l in lines)} bases, "
-          f"{sum(l.startswith('corrupt') for l in lines)} corruptible types")
+          f"{sum(l.startswith('corrupt') for l in lines)} corruptible types, "
+          f"{sum(l.startswith('socket') for l in lines)} socket recipes")
 
 
 if __name__ == "__main__":

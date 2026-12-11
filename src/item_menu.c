@@ -533,6 +533,7 @@ void item_menu_draw(void)
             int colour = !can ? GREY : i == chosen ? WHITE
                        : o->action == CRAFT_ACTION_CORRUPT ? RED : o->action == CRAFT_ACTION_SELL ? GOLD
                        : o->action == CRAFT_ACTION_FAVORITE ? YELLOW
+                       : o->action == CRAFT_ACTION_SOCKET ? TAN
                        : ORANGE;
             text_at(name, x + 12, cy + (row - line) / 2, colour, line);
             for (int k = 0; k < o->needs; k++) {

@@ -106,13 +106,18 @@ typedef struct { char category[8]; char family[16]; DWORD rune, gem; char effect
 typedef struct { char category[8]; int brick; } corrupt_row;
 static corrupt_row corruptible[16];
 static int corruptible_count;
+/* A socket recipe for a clean base: the type, the qualities it takes (ItemData +0: 2 normal,
+   3 superior), its three ingredients and the range its sockets are rolled in. */
+typedef struct { char category[8]; char qualities[8]; DWORD in[3]; int lo, hi; } socket_row;
+static socket_row socketing[8];
+static int socketing_count;
 static base_row bases[MAX_BASES];
 static recipe_row recipes[MAX_RECIPES];
 static int base_count, recipe_count;
 
 /* The actions 1..8 (craft.h). */
 static const char *ACTIONS[] = { NULL, "blood", "caster", "hitpower", "safety", "brilliant",
-                                 "bountiful", "vampiric", "corrupt", "sell", "favorite" };
+                                 "bountiful", "vampiric", "corrupt", "sell", "favorite", "socket" };
 #define ACTION_CORRUPT 8
 
 static DWORD code4(const char *s)
@@ -160,6 +165,20 @@ static void read_table(void)
             corruptible[corruptible_count].category[7] = '\0';
             corruptible[corruptible_count].brick = atoi(b);
             corruptible_count++;
+        } else if (!strcmp(kind, "socket") && socketing_count < 8) {
+            /* "socket <category> <qualities> <in> <in> <in> <min> <max>" */
+            char cat[8], quals[8], i1[8], i2[8], i3[8];
+            int lo, hi;
+            if (sscanf(line, "%*s %7s %7s %7s %7s %7s %d %d", cat, quals, i1, i2, i3, &lo, &hi) == 7) {
+                socket_row *s = &socketing[socketing_count++];
+                memcpy(s->category, cat, sizeof cat);
+                memcpy(s->qualities, quals, sizeof quals);
+                s->in[0] = code4(i1);
+                s->in[1] = code4(i2);
+                s->in[2] = code4(i3);
+                s->lo = lo;
+                s->hi = hi;
+            }
         } else if (n == 5 && !strcmp(kind, "recipe") && recipe_count < MAX_RECIPES) {
             recipe_row *r = &recipes[recipe_count++];
             _snprintf(r->category, 8, "%s", a);
@@ -171,7 +190,8 @@ static void read_table(void)
         }
     }
     fclose(f);
-    log_line("craft: %d bases, %d recipes from craft.txt", base_count, recipe_count);
+    log_line("craft: %d bases, %d recipes, %d socket recipes from craft.txt", base_count, recipe_count,
+             socketing_count);
 }
 
 static const char *category_of(DWORD base)
@@ -193,6 +213,13 @@ static const recipe_row *recipe_for(const char *category, const char *family)
     for (int i = 0; i < recipe_count; i++)
         if (!strcmp(recipes[i].category, category) && !strcmp(recipes[i].family, family))
             return &recipes[i];
+    return NULL;
+}
+
+static const socket_row *socketing_for(const char *category)
+{
+    for (int i = 0; category && i < socketing_count; i++)
+        if (!strcmp(socketing[i].category, category)) return &socketing[i];
     return NULL;
 }
 
@@ -243,6 +270,64 @@ static void code_text(DWORD code, char out[5])
     memcpy(out, &code, 4);
     out[4] = '\0';
     for (int i = 3; i >= 0 && out[i] == ' '; i--) out[i] = '\0';
+}
+
+/* --- Sockets on a clean base ------------------------------------------------------------------
+ *
+ * The user (2026-11-27): the cube recipes that add a random number of sockets, in the menu too —
+ * "only on a clean base". Those are CubeMain's Tal + Thul + Perfect Topaz for body armour and its
+ * kin (tools/make_craft_table.py), which take a normal or superior item with no sockets.
+ *
+ * How many, read out of D2Common (1.13c) for the "sock" property such a recipe hands back,
+ * property function 14 (+0x46830): min + rand % (max - min + 1) on the item's own seed, then
+ * capped by the item's size (inventory width x height, at most 6) and by #11151 — ItemTypes'
+ * MaxSock1 / MaxSock25 / MaxSock40 by item level (to 25, to 40, above), capped again by the
+ * base's own gemsockets. A cap of 0 sets nothing at all: the ingredients would go and the item
+ * stay as it was, so such a base is shown greyed out. */
+#define ITEMDATA_FLAGS       0x18
+#define ITEM_SOCKETED        0x800
+#define ITEMDATA_LEVEL       0x2C
+#define TXT_INV_WIDTH        0x10F
+#define TXT_INV_HEIGHT       0x110
+#define STAT_SOCKETS         194
+#define D2COMMON_MAX_SOCKETS 11151   /* BYTE __stdcall(item) */
+typedef BYTE (__stdcall *max_sockets_fn)(void *item);
+static max_sockets_fn max_sockets;
+
+static int socket_cap(BYTE *item)
+{
+    BYTE *txt = item_text ? item_text(*(DWORD *)(item + UNIT_TXT)) : NULL;
+    if (!txt || !max_sockets) return 0;
+    int cap = txt[TXT_INV_WIDTH] * txt[TXT_INV_HEIGHT];
+    if (cap > 6) cap = 6;
+    int most = max_sockets(item);
+    return most < cap ? most : cap;
+}
+
+/* The socket recipe for this item, or NULL when it is not a clean base of a type that has one. */
+static const socket_row *socket_recipe(BYTE *item, const char *category)
+{
+    const socket_row *s = max_sockets ? socketing_for(category) : NULL;
+    if (!s) return NULL;
+    DWORD quality = *(DWORD *)data_of(item);
+    if (quality > 9 || !strchr(s->qualities, (int)('0' + quality))) return NULL;
+    if (*(DWORD *)(data_of(item) + ITEMDATA_FLAGS) & ITEM_SOCKETED) return NULL;
+    return s;
+}
+
+/* "1-4 sockets at random, 4 at 50%": each count in the recipe's range is as likely as the next,
+   and every one above the cap becomes the cap. */
+static void socket_effect(const socket_row *s, int cap, char *out, size_t size)
+{
+    int top = s->hi < cap ? s->hi : cap, bottom = s->lo < cap ? s->lo : cap;
+    if (bottom == top)
+        _snprintf(out, size, "%d socket%s", top, top == 1 ? "" : "s");
+    else if (top < s->hi)
+        _snprintf(out, size, "%d-%d sockets at random, %d at %d%%", bottom, top, top,
+                  100 * (s->hi - top + 1) / (s->hi - s->lo + 1));
+    else
+        _snprintf(out, size, "%d-%d sockets at random", bottom, top);
+    out[size - 1] = '\0';
 }
 
 /* The material tab's number for an item code: its row among the misc items, which is its ItemsTxt
@@ -432,7 +517,7 @@ static BOOL return_item(void *game, BYTE *player, BYTE *item, int page, int x, i
 
 static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
 {
-    if (action < 1 || action > ACTION_CORRUPT) return;
+    if (action < 1 || (action > ACTION_CORRUPT && action != CRAFT_ACTION_SOCKET)) return;
     BYTE *item = find_unit(game, item_id, 4);
     if (!item || !data_of(item)) { log_line("craft: no item %lu", (unsigned long)item_id); return; }
     BYTE *inv = *(BYTE **)(player + UNIT_INVENTORY);
@@ -452,10 +537,19 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
     char base_name[5];
     code_text(base, base_name);
     DWORD want[3];
-    int n = 0;
+    int n = 0, cap = -1;
     if (action == ACTION_CORRUPT) {
         if (unit_stat && unit_stat(item, STAT_CORRUPTED, 0)) { say("already corrupted"); return; }
         want[n++] = code4("wss");
+    } else if (action == CRAFT_ACTION_SOCKET) {
+        const socket_row *s = socket_recipe(item, category_of(base));
+        if (!s) { say("sockets only go on a normal or superior item with none yet"); return; }
+        cap = socket_cap(item);
+        if (cap < 1) { say("this base takes no sockets -- nothing was moved"); return; }
+        for (int k = 0; k < 3; k++) want[n++] = s->in[k];
+        log_line("craft: socket on '%s' (quality %lu, ilvl %lu): the recipe rolls %d-%d, this one takes up to %d",
+                 base_name, (unsigned long)*(DWORD *)data_of(item),
+                 (unsigned long)*(DWORD *)(data_of(item) + ITEMDATA_LEVEL), s->lo, s->hi, cap);
     } else {
         const char *category = category_of(base);
         const recipe_row *r = category ? recipe_for(category, ACTIONS[action]) : NULL;
@@ -579,16 +673,24 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
             if (!result) result = it;
             else others++;
         }
-        /* Made: a new unit (a craft, a bricked corruption), or the same one corrupted. Not the
-           item untouched beside ingredients that all went back. */
+        /* Made: a new unit (a craft, a bricked corruption), or the same one corrupted or with
+           sockets. Not the item untouched beside ingredients that all went back. */
         BOOL changed = result && (id_of(result) != item_id
-                                  || (action == ACTION_CORRUPT && unit_stat && unit_stat(result, STAT_CORRUPTED, 0)));
+                                  || (action == ACTION_CORRUPT && unit_stat && unit_stat(result, STAT_CORRUPTED, 0))
+                                  || (action == CRAFT_ACTION_SOCKET
+                                      && (*(DWORD *)(data_of(result) + ITEMDATA_FLAGS) & ITEM_SOCKETED)));
         if (result && !others && changed) {
             char made[5];
             code_text(code_of(result), made);
             log_line("craft: transmute made '%s' (item %lu)%s", made, (unsigned long)id_of(result),
                      left > 1 ? ", beside what is left of a stack" : "");
-            say("%s: done", ACTIONS[action]);
+            if (action == CRAFT_ACTION_SOCKET && unit_stat) {
+                DWORD got = unit_stat(result, STAT_SOCKETS, 0);
+                log_line("craft: %lu socket(s); the cap read beforehand was %d", (unsigned long)got, cap);
+                say("%lu socket%s", (unsigned long)got, got == 1 ? "" : "s");
+            } else {
+                say("%s: done", ACTIONS[action]);
+            }
             if (page != PAGE_CUBE) return_item(game, player, result, page, x, y);
             made_it = TRUE;
         } else {
@@ -859,6 +961,24 @@ static void query_on_server(void *game, BYTE *player, DWORD item_id)
             o->possible = gold > 0;
             if (gold || !hard) a.count++;
         }
+        {
+            /* Sockets, before corruption: only a clean base gets the line at all. */
+            const socket_row *s = socket_recipe(item, category);
+            if (s) {
+                craft_option *o = &a.option[a.count++];
+                memset(o, 0, sizeof *o);
+                o->action = CRAFT_ACTION_SOCKET;
+                _snprintf(o->family, sizeof o->family, "socket");
+                for (int k = 0; k < 3; k++) need(o, s->in[k], have_of(player, s->in[k], item));
+                int cap = socket_cap(item);
+                if (cap < 1) _snprintf(o->why, sizeof o->why, "this base takes no sockets");
+                else socket_effect(s, cap, o->effect, sizeof o->effect);
+                for (int i = 0; i < o->needs && !o->why[0]; i++)
+                    if (o->need[i].have < 1) _snprintf(o->why, sizeof o->why, "missing");
+                o->why[sizeof o->why - 1] = '\0';
+                o->possible = !o->why[0];
+            }
+        }
         for (int action = 1; action <= CRAFT_ACTION_CORRUPT; action++) {
             craft_option *o = &a.option[a.count];
             memset(o, 0, sizeof *o);
@@ -1019,6 +1139,16 @@ BOOL craft_install(void)
     price_of = (price_fn)(void *)GetProcAddress(common, (LPCSTR)(DWORD_PTR)D2COMMON_PRICE);
     max_gold = (max_gold_fn)(void *)GetProcAddress(common, (LPCSTR)(DWORD_PTR)D2COMMON_MAX_GOLD);
     if (!is_type) is_sellable = NULL;
+    {
+        /* The socket cap is shown before the ingredients go: only from the routine it was read
+           out of, which property function 14 calls too. */
+        static const BYTE MAX_SOCKETS_OPENS[] = { 0x56, 0x8B, 0x74, 0x24, 0x08, 0x85, 0xF6, 0x74, 0x72, 0x83, 0x3E, 0x04 };
+        BYTE *fn = (BYTE *)(void *)GetProcAddress(common, (LPCSTR)(DWORD_PTR)D2COMMON_MAX_SOCKETS);
+        if (fn && memcmp(fn, MAX_SOCKETS_OPENS, sizeof MAX_SOCKETS_OPENS) == 0)
+            max_sockets = (max_sockets_fn)(void *)fn;
+        else if (socketing_count)
+            log_line("craft: D2Common's socket cap is not the routine read -- no socket recipes in the menu");
+    }
     {
         /* Selling away from a vendor calls into the middle of D2Game: only if it is the 1.13c
            these were read from. */

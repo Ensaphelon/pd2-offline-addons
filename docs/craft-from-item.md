@@ -57,6 +57,30 @@ The craft runs on the game server, which offline runs inside the game process. I
 
 The only item left on page 3 is the result. It is picked and put at the original page and x,y.
 
+## Sockets on a clean base
+
+The cube's socket recipes add a random number of sockets to a clean base: a normal or superior item with no sockets yet. The Socket line runs them the same way as a craft. The item ends up where it lay, now with its sockets.
+
+`tools/make_craft_table.py` writes them into `craft.txt` from CubeMain as `socket` lines. It takes the rows that hand back the same item (`useitem`), whose only mod is `sock`, and whose base must be `nor` or `hiq` with `nos`. Larzuk's Puzzlebox and the corruptions take any quality, so they are not among them.
+
+| Type | Ingredients | Sockets rolled |
+|---|---|---|
+| Body armour | Tal, Thul, Perfect Topaz | 1–4 |
+| Weapon | Ral, Amn, Perfect Amethyst | 1–6 |
+| Helm | Ral, Thul, Perfect Sapphire | 1–3 |
+| Shield | Tal, Amn, Perfect Ruby | 1–4 |
+| Quiver, normal only | Tal, Amn, Perfect Ruby | 1–2 |
+
+**How many.** The recipe's output carries the `sock` property. D2Common sets it with property function 14 (`+0x46830`), read on 2026-11-27:
+
+1. It rolls `min + rand % (max - min + 1)` on the item's own seed, so every count in the range is equally likely.
+2. It caps that by the item's size: inventory width × height, at most 6.
+3. It caps it again by `#11151`. That is ItemTypes' MaxSock1, MaxSock25 or MaxSock40 by item level (up to 25, up to 40, above), capped by the base's own gemsockets.
+
+The menu reads the same cap before anything moves. It shows the range this item can get, and how likely the top count is when the cap cuts the roll short: "1-4 sockets at random, 4 at 50%".
+
+A cap of 0 sets nothing: the ingredients would be used up and the item stay as it was. So such a base is shown greyed out with "this base takes no sockets", and the server refuses it too.
+
 ## Checked against
 
-Every address is compared against the bytes it was read from before it is used. A PD2 update turns the feature off and says so in the log, rather than calling into the wrong place.
+Every address is compared against the bytes it was read from before it is used. A PD2 update turns the feature off and says so in the log, rather than calling into the wrong place. The socket cap, D2Common `#11151`, is checked the same way, and without it the Socket line is left out.
