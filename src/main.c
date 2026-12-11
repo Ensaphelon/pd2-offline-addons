@@ -61,8 +61,12 @@ BOOL item_menu_install(void);
 /* PD2's deposit button wherever the inventory is open: see deposit_button.c. */
 BOOL deposit_button_install(void);
 
+/* In pad mode the mouse does not move D2's cursor until PD2 switches to it: see pad_cursor.c. */
+BOOL pad_cursor_install(void);
+
 /* Favourite items, shared with pd2-holy-inventory: see favorites.c. */
 BOOL favorites_install(void);
+void pad_cursor_tick(void);
 
 /* A flight recorder for the controller, on when pad-trace.cfg says so: see pad_trace.c. */
 void pad_trace_init(void *module);
@@ -145,6 +149,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
     BOOL craft_hooked = FALSE;
     BOOL menu_ready = FALSE;
     BOOL deposit_ready = FALSE;
+    BOOL cursor_guarded = FALSE;
     BOOL favorites_ready = FALSE;
 
     for (;;) {
@@ -163,8 +168,10 @@ static DWORD WINAPI bootstrap(LPVOID module)
         if (!craft_hooked) craft_hooked = craft_install();
         if (!menu_ready) menu_ready = item_menu_install();
         if (!deposit_ready) deposit_ready = deposit_button_install();
+        if (!cursor_guarded) cursor_guarded = pad_cursor_install();
         if (!favorites_ready) favorites_ready = favorites_install();
         pad_trace_tick();
+        if (cursor_guarded) pad_cursor_tick();
 
         /* beam.txt is re-read while the game runs, so the light can be tuned by editing a line
          * and looking at the screen rather than by rebuilding and restarting. */
