@@ -58,6 +58,9 @@ void object_guard_install(void);
 BOOL craft_install(void);
 BOOL item_menu_install(void);
 
+/* PD2's deposit button wherever the inventory is open: see deposit_button.c. */
+BOOL deposit_button_install(void);
+
 /* Favourite items, shared with pd2-holy-inventory: see favorites.c. */
 BOOL favorites_install(void);
 
@@ -141,6 +144,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
     BOOL trace_hooked = FALSE;
     BOOL craft_hooked = FALSE;
     BOOL menu_ready = FALSE;
+    BOOL deposit_ready = FALSE;
     BOOL favorites_ready = FALSE;
 
     for (;;) {
@@ -158,6 +162,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
         if (!trace_hooked) trace_hooked = pad_trace_install();
         if (!craft_hooked) craft_hooked = craft_install();
         if (!menu_ready) menu_ready = item_menu_install();
+        if (!deposit_ready) deposit_ready = deposit_button_install();
         if (!favorites_ready) favorites_ready = favorites_install();
         pad_trace_tick();
 

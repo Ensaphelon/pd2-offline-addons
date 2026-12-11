@@ -82,6 +82,9 @@ static void trace_call(int index, const DWORD *args)
 }
 void beam_draw(void);
 void item_menu_draw(void);
+void deposit_button_frame(void);
+BOOL deposit_button_shown(void);
+void deposit_button_cursor_again(void *context, int x, int y);
 int beam_capturing(void);
 void beam_inspect(int ordinal, const DWORD *args);
 int beam_tracing(void);
@@ -281,20 +284,27 @@ void __cdecl calls_at(int index, const DWORD *args)
        D2gfx #10041 at the mouse, from +0x168FC, as the frame's very last call (traced 2026-11-26,
        call 10394 of 10395). The slot of the last call is not enough — #10041 is called earlier
        in the frame too, and the first of those came before the cursor. */
+    /* The deposit button too: drawn after the cursor, it covered it (2026-11-26). */
+    BOOL wanted = item_menu_open() || deposit_button_shown();
     BOOL cursor = FALSE;
-    if (ordinals[index] == 10041 && item_menu_open()) {
+    if (ordinals[index] == 10041 && wanted) {
         int mx, my;
         item_menu_mouse(&mx, &my);
         cursor = (int)args[2] == mx && (int)args[3] == my;
         if (cursor) cursor_now = 1;
     }
-    BOOL old_point = !cursor_before || !item_menu_open();
+    BOOL old_point = !cursor_before || !wanted;
     if (menu_frame != frame_serial && ((cursor && !old_point) || (old_point && index == menu_on))) {
         menu_frame = frame_serial;
+        deposit_button_frame();
         item_menu_draw();
     }
-    /* And the cursor once more, over the menu, from the game's own call: see item_menu.c. */
-    if (cursor) item_menu_cursor_again((void *)(UINT_PTR)args[1], (int)args[2], (int)args[3]);
+    /* And the cursor once more, over the menu or the button, from the game's own call: see
+       item_menu.c. */
+    if (cursor) {
+        item_menu_cursor_again((void *)(UINT_PTR)args[1], (int)args[2], (int)args[3]);
+        deposit_button_cursor_again((void *)(UINT_PTR)args[1], (int)args[2], (int)args[3]);
+    }
 }
 
 /* From the frame hook, every build: which call was the last one of the frame just drawn. */

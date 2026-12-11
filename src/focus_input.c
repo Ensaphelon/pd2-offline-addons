@@ -45,6 +45,8 @@ static BOOL game_in_front(void)
 void pad_trace_xinput(DWORD user, DWORD result, const XINPUT_STATE *state, BOOL gated);
 /* item_menu.c has the pad to itself while it is open (and takes the LB that opens it). */
 BOOL item_menu_pad(XINPUT_STATE *state);
+/* deposit_button.c takes an A pressed over its button. */
+BOOL deposit_button_pad(XINPUT_STATE *state);
 
 static DWORD WINAPI on_get_state(DWORD user, XINPUT_STATE *state)
 {
@@ -53,6 +55,8 @@ static DWORD WINAPI on_get_state(DWORD user, XINPUT_STATE *state)
     pad_trace_xinput(user, result, state, gated);
     if (gated || (result == ERROR_SUCCESS && state && item_menu_pad(state)))
         ZeroMemory(&state->Gamepad, sizeof state->Gamepad);
+    else if (result == ERROR_SUCCESS && state)
+        deposit_button_pad(state);
     return result;
 }
 
