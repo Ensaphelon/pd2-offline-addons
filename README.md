@@ -24,6 +24,7 @@ expensive to rediscover:
 | Pad trace | — | A diagnostic, off unless `pad-trace.cfg` turns it on. It records the controller's input, PD2's mode changes, its synthetic cursor moves and clicks, and the cursor every frame. When the cursor jumps, PD2 switches to mouse mode, a right click casts nothing, or on Pause, it writes the 20 s around that moment to `pad-trace\` — [docs](docs/pad-trace.md) |
 | Object guard | — | An object PD2 still points at after it is gone (the hovered-object label) is answered with 0 by D2Common instead of crashing the game — [docs](docs/object-guard.md) |
 | Crash watch | — | One line per game session in `pd2addons-exits.log`: who closed the game and with what code, or the crash (with a minidump in `crashes\`), or that it vanished without a trace. The previous session's log is kept as `pd2addons.prev.log` — [docs](docs/crash-watch.md) |
+| HD item pictures | — | A test, off unless `aspect.cfg` says `hd_items = on`. Item pictures with an AI-upscaled copy in `hd-items\` (made by `tools/hd_items.py`) are drawn from it at the window's resolution, just before D2GL's HD text and cursor, on D2GL's own render thread; a picture without a copy is drawn as the game draws it — [docs](docs/hd-items.md) |
 | Vendor restock | — | PD2's gamble-window refresh button and hotkey on an ordinary vendor's trade window too, restocking it the way the game's own four-minute timer does — [docs](docs/vendor-restock.md) |
 
 Two add-ons are not in the DLL at all, because they do not need to be — one edits a game table
