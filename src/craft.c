@@ -56,6 +56,7 @@
 #define D2COMMON_UNIT_STAT 10973     /* DWORD __stdcall(unit, stat, layer) */
 #define STAT_CORRUPTED     360       /* PD2's ItemStatCost row "corrupted" */
 #define STAT_GOLD          14        /* gold carried */
+#define STAT_QUANTITY      70        /* a stack's size: PD2's gems, runes and jewel fragments stack to 50 */
 #define D2COMMON_IS_SELLABLE 10705   /* BOOL __stdcall(item): no "can't sell" flag, not a quest item */
 #define D2COMMON_IS_TYPE   10744     /* BOOL __stdcall(item, ItemTypes row), with the type's parents */
 #define D2COMMON_PRICE     10107     /* int __stdcall(player, item, difficulty, quest flags, npc class, 1 = sell) */
@@ -310,7 +311,10 @@ static int count_in_cube(BYTE *player, BYTE **only)
  * how the first attempt, 2026-11-26, got an item into a closed cube and could not get it out.)
  *
  * With nothing open, the craft sets the state a right click on the cube would have set, and puts
- * the old one back afterwards. */
+ * the old one back afterwards. At a vendor, the same: the player interacts with the NPC (type 1),
+ * which the cube's checks do not accept, so for the length of the craft — one call on the server
+ * thread, with no game tick in between — it is the cube, and then the vendor again. Refusing it
+ * there instead left the menu's craft doing nothing at all (user, 2026-11-27). */
 #define UNIT_INTERACT_ID   0x64
 #define UNIT_INTERACT_TYPE 0x68
 #define UNIT_INTERACTING   0x6C
@@ -364,22 +368,32 @@ static BOOL plan_source(BYTE *player, DWORD code, BYTE *target, source *taken, i
     out->code = code;
     out->item = NULL;
     out->material = -1;
+    /* In this order (user, 2026-11-26: "one of each is enough for a craft"):
+     *   1. a single one lying in the inventory, the cube, or the stash while it is open — it frees
+     *      a cell;
+     *   2. the material tab, which gives exactly one (packet 0x42, the same as the manual
+     *      shift-click), anywhere, not only at the stash: PD2's handler asks for a material tab,
+     *      which is set below, and not for the stash to be open;
+     *   3. a stack (PD2 stacks gems, runes and jewel fragments up to 50). The game moves an item
+     *      whole, so the stack goes into the cube, the recipe takes one, and what is left goes
+     *      back to where it lay — see craft_on_server. */
     static const int PAGES[] = { PAGE_INVENTORY, PAGE_CUBE, PAGE_STASH };
-    for (int k = 0; k < 3; k++) {
-        if (PAGES[k] == PAGE_STASH) {
-            /* The material tab before the stash's own items: a stack of counters, not somebody's
-               item. Anywhere, not only at the stash (user, 2026-11-26: "I don't want to walk to
-               the stash every time") — PD2's handler asks for a material tab, which is set below,
-               and not for the stash to be open. The stash's items do need it open. */
+    for (int pass = 0; pass < 3; pass++) {
+        if (pass == 1) {
             int m = material_of(code);
             if (m >= 0 && material_count(player, m) > 0) { out->material = m; return TRUE; }
-            if (!at_stash(player)) break;
+            continue;
         }
-        for (BYTE *it = first_item(player); it; it = next_item(it)) {
-            if (it == target || page_of(it) != PAGES[k] || code_of(it) != code) continue;
-            BOOL used = FALSE;
-            for (int j = 0; j < n_taken; j++) used |= taken[j].item == it;
-            if (!used) { out->item = it; return TRUE; }
+        for (int k = 0; k < 3; k++) {
+            if (PAGES[k] == PAGE_STASH && !at_stash(player)) continue;
+            for (BYTE *it = first_item(player); it; it = next_item(it)) {
+                if (it == target || page_of(it) != PAGES[k] || code_of(it) != code) continue;
+                DWORD q = unit_stat ? unit_stat(it, STAT_QUANTITY, 0) : 0;
+                if ((pass == 0) != (q <= 1)) continue;
+                BOOL used = FALSE;
+                for (int j = 0; j < n_taken; j++) used |= taken[j].item == it;
+                if (!used) { out->item = it; return TRUE; }
+            }
         }
     }
     return FALSE;
@@ -460,8 +474,8 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
     log_line("craft: %s on '%s' (item %lu, page %d at %d,%d); interacting %u with type %lu id %ld",
              ACTIONS[action], base_name, (unsigned long)item_id, page, x, y, was.on,
              (unsigned long)was.type, (long)was.id);
-    if (was.on && was.type != 2 && was.type != 4) {
-        log_line("craft: busy with something else (a trade, an NPC); close it first");
+    if (was.on && was.type != 1 && was.type != 2 && was.type != 4) {
+        say("busy with something else; close it first");
         return;
     }
 
@@ -489,7 +503,7 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
         say("the cube is in the stash; away from it, it has to be in the inventory");
         return;
     }
-    BOOL faked = !was.on;
+    BOOL faked = !was.on || was.type == 1;
     if (faked) {
         interaction open = { 1, 4, id_of(cube) };
         set_interaction(player, open);
@@ -515,6 +529,8 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
         if (!ok && *(BYTE **)(inv + INV_CURSOR) == item) return_item(game, player, item, page, x, y);
     }
     int cell = 0;
+    struct { DWORD id; int page, x, y; } came[3];
+    int n_came = 0;
     for (int i = 0; ok && i < n; i++) {
         char name[5];
         code_text(plan[i].code, name);
@@ -522,6 +538,11 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
             BYTE *it = plan[i].item;
             int from = page_of(it);
             if (from != PAGE_CUBE) {
+                came[n_came].id = id_of(it);
+                came[n_came].page = from;
+                came[n_came].x = x_of(it);
+                came[n_came].y = y_of(it);
+                n_came++;
                 int a = pick(game, player, id_of(it));
                 int b = put(game, player, id_of(it), 2, (DWORD)cell, PAGE_CUBE);
                 log_line("craft: %s from page %d -> cube (2,%d): pick %d put %d", name, from, cell, a, b);
@@ -542,24 +563,52 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
         }
     }
 
+    /* What the cube holds after the transmute: the item made, and what the recipe left of a stack
+       it took one from (the same unit, its quantity less one). Anything else is a failed craft. */
+    BOOL made_it = FALSE;
     if (ok) {
         transmute(game, player);
         BYTE *result = NULL;
-        int left = count_in_cube(player, &result);
-        if (left == 1 && result) {
+        int left = 0, others = 0;
+        for (BYTE *it = first_item(player); it; it = next_item(it)) {
+            if (page_of(it) != PAGE_CUBE) continue;
+            left++;
+            BOOL rest = FALSE;
+            for (int k = 0; k < n_came; k++) rest |= came[k].id == id_of(it);
+            if (rest) continue;
+            if (!result) result = it;
+            else others++;
+        }
+        /* Made: a new unit (a craft, a bricked corruption), or the same one corrupted. Not the
+           item untouched beside ingredients that all went back. */
+        BOOL changed = result && (id_of(result) != item_id
+                                  || (action == ACTION_CORRUPT && unit_stat && unit_stat(result, STAT_CORRUPTED, 0)));
+        if (result && !others && changed) {
             char made[5];
             code_text(code_of(result), made);
-            log_line("craft: transmute made '%s' (item %lu)", made, (unsigned long)id_of(result));
+            log_line("craft: transmute made '%s' (item %lu)%s", made, (unsigned long)id_of(result),
+                     left > 1 ? ", beside what is left of a stack" : "");
             say("%s: done", ACTIONS[action]);
             if (page != PAGE_CUBE) return_item(game, player, result, page, x, y);
+            made_it = TRUE;
         } else {
-            log_line("craft: transmute left %d items in the cube; the item goes back", left);
+            log_line("craft: transmute left %d items in the cube; they go back", left);
             say("%s: the game made nothing of it", ACTIONS[action]);
             ok = FALSE;
         }
     }
     if (!ok && find_unit(game, item_id, 4) && page_of(item) == PAGE_CUBE && page != PAGE_CUBE)
         return_item(game, player, item, page, x, y);
+    /* The ingredients that came out of a grid go back to it: after a craft, what the recipe left
+       of a stack; after a failure, all of them. A material-tab ingredient stays in the cube. */
+    for (int k = 0; k < n_came; k++) {
+        BYTE *it = find_unit(game, came[k].id, 4);
+        if (!it || !data_of(it) || page_of(it) != PAGE_CUBE) continue;
+        if (made_it && unit_stat)
+            log_line("craft: %lu left in the stack (item %lu)", (unsigned long)unit_stat(it, STAT_QUANTITY, 0),
+                     (unsigned long)came[k].id);
+        return_item(game, player, it, came[k].page, came[k].x, came[k].y);
+    }
     if (tab_set) *(DWORD *)(pdata + PDATA_STASH_TAB) = tab_was;
     if (faked) set_interaction(player, was);
 }
@@ -756,8 +805,10 @@ static int have_of(BYTE *player, DWORD code, BYTE *target)
     for (BYTE *it = first_item(player); it; it = next_item(it)) {
         int pg = page_of(it);
         if (it != target && code_of(it) == code
-            && (pg == PAGE_INVENTORY || pg == PAGE_CUBE || (pg == PAGE_STASH && at_stash(player))))
-            n++;
+            && (pg == PAGE_INVENTORY || pg == PAGE_CUBE || (pg == PAGE_STASH && at_stash(player)))) {
+            DWORD q = unit_stat ? unit_stat(it, STAT_QUANTITY, 0) : 0;
+            n += q > 1 ? (int)q : 1;
+        }
     }
     return n;
 }

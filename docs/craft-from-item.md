@@ -10,9 +10,13 @@ The recipes come from `craft.txt` beside the DLL. That file maps a base item cod
 
 - The Horadric Cube is empty and nothing is on the cursor.
 - Away from the stash, the cube must be in the inventory. PD2 refuses the material tab otherwise. At the stash, the cube can be in the stash.
-- Ingredients are taken in this order: from the inventory, from the cube, from the material tab. Items in the stash itself are taken only while the stash is open. Jewel Fragments are preferred, and a whole Jewel is used only if there are no fragments.
+- Ingredients are taken one of each, in this order:
+  1. A single one lying in the inventory, the cube, or the stash while it is open. Taking it frees a cell.
+  2. The material tab, which gives exactly one. It is the same packet 0x42 the manual shift-click sends, and it works anywhere.
+  3. A stack. PD2 stacks gems, runes and Jewel Fragments up to 50, and the game moves an item only whole. So the stack goes into the cube, the recipe takes one, and what is left goes back to where the stack lay.
+- Jewel Fragments are preferred, and a whole Jewel is used only if there are no fragments. The menu counts a stack by its size.
 
-Everything is planned before anything moves. If an ingredient is missing, the log says so and nothing is touched. If a step fails after the item has gone into the cube, the item is put back in its slot.
+Everything is planned before anything moves. If an ingredient is missing, the log says so and nothing is touched. If a step fails after the item has gone into the cube, the item and every ingredient taken from a grid are put back where they lay. An ingredient taken from the material tab stays in the cube.
 
 ## How it works
 
@@ -33,6 +37,7 @@ The craft runs on the game server, which offline runs inside the game process. I
 
 - The server lets an item be picked from the cube or the stash only while the player is interacting with something: unit `+0x6C` is set, and `+0x68` and `+0x64` give the type and id of what with.
 - With nothing open, the plugin sets the state a right click on the cube would set: type 4, the cube's id. It restores the old state afterwards.
+- At a vendor the player interacts with the NPC (type 1), which the cube's checks do not accept. So the plugin does the same there: the cube for the length of the craft, then the vendor again. The whole craft is one call on the server thread, so no game tick sees the swap. Until 2026-11-27 a craft at a vendor was refused, and only the log said so.
 - On 2026-11-26 an item was put into a closed cube without this. It went in, because an item on the cursor passes the check too, but it could not be got out.
 
 **4. Materials**
