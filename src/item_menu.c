@@ -166,6 +166,15 @@ static void close_menu(void) { open_now = FALSE; }
 
 /* For calls.c: the menu is open, and where the mouse is, in game pixels. */
 BOOL item_menu_open(void) { return open_now; }
+
+/* For ui_zoom.c, which moves the whole menu (or its toast) by one point: where it was opened. */
+BOOL item_menu_anchor(int *x, int *y)
+{
+    if (!open_now && !toast[0]) return FALSE;
+    *x = anchor_x;
+    *y = anchor_y;
+    return TRUE;
+}
 void item_menu_mouse(int *x, int *y) { *x = mouse_x(); *y = mouse_y(); }
 
 static int option_count(void) { return have_info ? shown.count : 0; }

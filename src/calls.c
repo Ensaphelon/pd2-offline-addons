@@ -82,6 +82,8 @@ static void trace_call(int index, const DWORD *args)
 }
 void beam_draw(void);
 void item_menu_draw(void);
+BOOL item_menu_anchor(int *x, int *y);
+void ui_zoom_group(BOOL on, int x, int y);
 void deposit_button_frame(void);
 BOOL deposit_button_shown(void);
 void deposit_button_cursor_again(void *context, int x, int y);
@@ -297,7 +299,11 @@ void __cdecl calls_at(int index, const DWORD *args)
     if (menu_frame != frame_serial && ((cursor && !old_point) || (old_point && index == menu_on))) {
         menu_frame = frame_serial;
         deposit_button_frame();
+        int ax, ay;
+        BOOL grouped = item_menu_anchor(&ax, &ay);
+        if (grouped) ui_zoom_group(TRUE, ax, ay);   /* stretched with a panel as one piece */
         item_menu_draw();
+        if (grouped) ui_zoom_group(FALSE, 0, 0);
     }
     /* And the cursor once more, over the menu or the button, from the game's own call: see
        item_menu.c. */

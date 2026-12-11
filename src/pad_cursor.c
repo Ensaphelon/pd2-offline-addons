@@ -64,8 +64,14 @@ static BOOL at_cursor(LPARAM lp)
     return x - cx <= NEAR_PX && cx - x <= NEAR_PX && y - cy <= NEAR_PX && cy - y <= NEAR_PX;
 }
 
+LPARAM ui_zoom_mouse(UINT msg, LPARAM lp);
+
 static LRESULT CALLBACK cursor_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
 {
+    /* While ui_zoom.c draws the panels larger, D2GL hands over where the pointer is on them; D2
+       and everything below here must get D2's own coordinates. First, so at_cursor compares like
+       with like. */
+    lp = ui_zoom_mouse(msg, lp);
     if (msg == WM_MOUSEMOVE && pd2[PD2_INPUT_MODE] == 1 && in_game()) {
         if (at_cursor(lp)) return CallWindowProcA(next_proc, window, msg, wp, lp);
         dropped++;
@@ -91,6 +97,12 @@ static BOOL insert(void)
     next_proc = kept;
     InterlockedExchangePointer((void **)slot, (void *)cursor_proc);
     return TRUE;
+}
+
+/* For ui_zoom.c, which stretches the panels only while the mouse can be turned back here. */
+BOOL pad_cursor_in_place(void)
+{
+    return pd2 && next_proc && *(WNDPROC *)(pd2 + PD2_NEXT_PROC) == cursor_proc;
 }
 
 /* From bootstrap's loop until it returns TRUE: needs PD2's window procedure in place. */

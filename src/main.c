@@ -73,6 +73,9 @@ void pad_trace_init(void *module);
 BOOL pad_trace_install(void);
 void pad_trace_tick(void);
 
+/* Open panels drawn larger, when aspect.cfg says `panels = stretch`: see ui_zoom.c. */
+BOOL ui_zoom_install(void);
+
 /* Storm's background reader without Fog's 256 KB/s brake: a game left in its first seconds no
  * longer waits for sounds that were still trickling in. */
 void storm_io_tick(void);
@@ -151,6 +154,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
     BOOL deposit_ready = FALSE;
     BOOL cursor_guarded = FALSE;
     BOOL favorites_ready = FALSE;
+    BOOL zoom_ready = FALSE;
 
     for (;;) {
         menu_watch();
@@ -170,6 +174,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
         if (!deposit_ready) deposit_ready = deposit_button_install();
         if (!cursor_guarded) cursor_guarded = pad_cursor_install();
         if (!favorites_ready) favorites_ready = favorites_install();
+        if (!zoom_ready) zoom_ready = ui_zoom_install();
         pad_trace_tick();
         if (cursor_guarded) pad_cursor_tick();
 
