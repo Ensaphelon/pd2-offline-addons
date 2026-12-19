@@ -8,14 +8,16 @@
    asks with a packet — which puts the question on the server's thread, where the units may be
    read — and reads what came back on a later frame. */
 
-#define CRAFT_ACTIONS 12         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite,
-                                    11 sockets on a clean base, 12 runewords */
+#define CRAFT_ACTIONS 13         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite,
+                                    11 sockets on a clean base, 12 runewords, 13 the shared stash */
 #define CRAFT_ACTION_CORRUPT 8
 #define CRAFT_ACTION_SELL 9
 #define CRAFT_ACTION_FAVORITE 10
 #define CRAFT_ACTION_SOCKET 11
 #define CRAFT_ACTION_RUNEWORD 12 /* never sent: the menu opens its list of runewords (runeword_info) */
+#define CRAFT_ACTION_STASH 13    /* onto a page of the shared stash (shared_stash.c) */
 #define CRAFT_FAVORITE_QUERY 0x20 /* not a menu line: "is the hovered item a favourite" (favorites.c) */
+#define CRAFT_STASH_DONE 0x21     /* not a menu line: the last step of a shared-stash move (shared_stash.c) */
 
 typedef struct {
     DWORD code;                  /* the ingredient's item code ("r10 ", "jewf", ...) */
@@ -83,7 +85,21 @@ BOOL craft_status_get(LONG *seen, char *out, size_t size);
 BOOL craft_sale_sound_get(LONG *seen);
 /* The button packet with any action, and an item's base code: for favorites.c. */
 void craft_send(DWORD item_id, int action);
+/* Any packet, from the client, as the game sends its own (D2Net #10024). */
+void craft_send_packet(const BYTE *pkt, DWORD len);
+/* A line on screen, as a craft's outcome is shown: from any thread. */
+void craft_say(const char *text);
 void craft_code_text(BYTE *item, char out[5]);
+
+/* shared_stash.c, on the server thread: the menu's line for an item in the inventory (FALSE for
+   any other item); the move's first step, and its last, which writes what came of it into `said`
+   (empty when there is nothing to say). The steps between are the client's (item_menu.c calls
+   shared_stash_client_tick every frame). */
+BOOL shared_stash_option(BYTE *player, BYTE *item, craft_option *o);
+void shared_stash_begin(void *game, BYTE *player, BYTE *item, char *said, size_t n);
+void shared_stash_finish(void *game, BYTE *player, BYTE *item, DWORD id, char *said, size_t n);
+void shared_stash_client_tick(void);
+BOOL shared_stash_install(void);
 
 /* favorites.c */
 BOOL favorites_is(BYTE *item);

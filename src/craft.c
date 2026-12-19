@@ -118,7 +118,7 @@ static int base_count, recipe_count;
 /* The actions 1..8 (craft.h). */
 static const char *ACTIONS[] = { NULL, "blood", "caster", "hitpower", "safety", "brilliant",
                                  "bountiful", "vampiric", "corrupt", "sell", "favorite", "socket",
-                                 "runeword" };
+                                 "runeword", "shared stash" };
 #define ACTION_CORRUPT 8
 
 static DWORD code4(const char *s)
@@ -1357,6 +1357,8 @@ static void query_on_server(void *game, BYTE *player, DWORD item_id)
             o->possible = gold > 0;
             if (gold || !hard) a.count++;
         }
+        /* The shared stash, for an item in the inventory (shared_stash.c). */
+        if (a.count < CRAFT_ACTIONS && shared_stash_option(player, item, &a.option[a.count])) a.count++;
         {
             /* Sockets, before corruption: only a clean base gets the line at all. */
             const socket_row *s = socket_recipe(item, category);
@@ -1462,6 +1464,14 @@ static int __fastcall on_button(void *game, void *player, const BYTE *pkt, DWORD
                 }
             }
             else if (action == CRAFT_ACTION_SELL) { if (item && data_of(item)) sell_on_server(game, (BYTE *)player, item); }
+            else if (action == CRAFT_ACTION_STASH || action == CRAFT_STASH_DONE) {
+                char said[128];
+                if (action == CRAFT_ACTION_STASH)
+                    shared_stash_begin(game, (BYTE *)player, find_unit(game, id, 4), said, sizeof said);
+                else
+                    shared_stash_finish(game, (BYTE *)player, find_unit(game, id, 4), id, said, sizeof said);
+                if (said[0]) say("%s", said);
+            }
             else craft_on_server(game, (BYTE *)player, id, action);
             return 0;
         }
@@ -1501,6 +1511,10 @@ BOOL craft_runewords_get(runeword_info *out)
 }
 
 void craft_send(DWORD item_id, int action) { if (craft_ready()) send_button(item_id, action); }
+
+void craft_send_packet(const BYTE *pkt, DWORD len) { if (send_packet && pkt && len) send_packet(len, 1, pkt); }
+
+void craft_say(const char *text) { say("%s", text); }
 
 void craft_code_text(BYTE *item, char out[5]) { code_text(code_of(item), out); }
 

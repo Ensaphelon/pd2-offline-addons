@@ -215,7 +215,8 @@ static void move(int step)
 /* What the cube's state (no cube, not empty, ...) stops: the crafts, not a sale or a runeword. */
 static BOOL needs_cube(int action)
 {
-    return action != CRAFT_ACTION_SELL && action != CRAFT_ACTION_FAVORITE && action != CRAFT_ACTION_RUNEWORD;
+    return action != CRAFT_ACTION_SELL && action != CRAFT_ACTION_FAVORITE && action != CRAFT_ACTION_RUNEWORD
+        && action != CRAFT_ACTION_STASH;
 }
 
 static BOOL blocked(const craft_option *o)
@@ -783,8 +784,12 @@ static void draw_runewords(int screen_w, int screen_h, int line)
     text_at(keys, x + pad, cy, GREY, line);
 }
 
+void shared_stash_client_watch(void);
+
 void item_menu_draw(void)
 {
+    shared_stash_client_tick();
+    shared_stash_client_watch();
     if (!draw_text || !rect || !set_font) return;
     hook_window();
 
@@ -901,6 +906,7 @@ void item_menu_draw(void)
             int colour = !can ? GREY : i == chosen ? WHITE
                        : o->action == CRAFT_ACTION_CORRUPT ? RED : o->action == CRAFT_ACTION_SELL ? GOLD
                        : o->action == CRAFT_ACTION_FAVORITE ? YELLOW
+                       : o->action == CRAFT_ACTION_STASH ? GREEN
                        : o->action == CRAFT_ACTION_SOCKET || o->action == CRAFT_ACTION_RUNEWORD ? TAN
                        : ORANGE;
             text_at(name, x + 12, cy + (row - line) / 2, colour, line);
