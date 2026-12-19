@@ -264,6 +264,8 @@ static void d2_log_name(const SYSTEMTIME *t, char *out, size_t size)
 
 /* ---- the end of the process -------------------------------------------------------------- */
 
+void glide_guard_exit(void);   /* how D2Glide's texture cache stood; glide_guard.c */
+
 static void note_ending(const char *how, UINT code, void *caller, const DWORD *sp)
 {
     if (InterlockedExchange(&ending_noted, 1)) return;
@@ -273,6 +275,7 @@ static void note_ending(const char *how, UINT code, void *caller, const DWORD *s
     scan_stack(sp, ((NT_TIB *)NtCurrentTeb())->StackBase, trail, sizeof trail, 8);
     log_line("exit: %s(%u) called from %s", how, code, from);
     log_line("exit: on the stack above it:%s", trail);
+    glide_guard_exit();
 
     if (crashed) return;   /* the CRASH line is already written */
 

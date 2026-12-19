@@ -209,9 +209,21 @@ typedef void (__stdcall *panels_fn)(DWORD);
 static panels_fn pd2_panels;
 static BOOL panels_hooked;
 
+/* glide_guard.c. The button's picture is loaded once and kept, and it kept its slots in
+   D2Glide's texture cache too, which is built anew on every leave and join: frame 8 was caught
+   naming a free slot 2.6 seconds after a Quick Restart (2026-12-12 10:39:27). That is how the
+   cache's books break, and the game halts with 6f8574ae (docs/glide-cache.md). So when the cache
+   is new, the picture forgets its slots before it is drawn. */
+BOOL glide_cache_rebuilt(LONG *seen);
+int glide_forget(void *cell_file);
+static LONG cache_seen;
+
 static void draw_button(void)
 {
     if (!shown()) return;
+    if (glide_cache_rebuilt(&cache_seen) && cells_ok(cells))
+        log_line("deposit button: the renderer's cache is new -- %d frame(s) forgot their slots",
+                 glide_forget(cells));
     if (!cells_ok(cells)) {
         cells = load_cells ? load_cells("DATA\\GLOBAL\\ui\\PANEL\\compendium_btn", 0) : NULL;
         if (!cells_ok(cells)) {

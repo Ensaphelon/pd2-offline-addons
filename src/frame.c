@@ -145,6 +145,7 @@ void pad_trace_frame(void);   /* the cursor, the player and PD2's controller sta
 void calls_frame_done(void);  /* the frame's last draw call, where the item menu goes; calls.c */
 void automap_frame(void);   /* opens the automap on joining; needs the game's own thread */
 void ui_zoom_frame(void);   /* open panels drawn larger, decided per frame; ui_zoom.c */
+void glide_guard_frame(void);   /* D2Glide's texture cache kept whole; glide_guard.c */
 void calls_report(DWORD frames);
 void calls_draw_test_box(void);
 BOOL calls_watch_install(void);
@@ -177,6 +178,7 @@ static void __stdcall our_swap(int interval)
     pad_trace_frame();
     calls_frame_done();
     ui_zoom_frame();   /* after the frame's last drawing: whether the next one stretches */
+    glide_guard_frame();
     if (original_swap) original_swap(interval);
 }
 

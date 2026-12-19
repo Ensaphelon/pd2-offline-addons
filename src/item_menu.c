@@ -499,10 +499,28 @@ static BOOL cells_ok(void *cells)
     return w >= 1 && w <= 256 && hgt >= 1 && hgt <= 256;
 }
 
+/* glide_guard.c: D2Glide's texture cache built anew since `seen`, and a cell file's cache slots
+   forgotten. */
+BOOL glide_cache_rebuilt(LONG *seen);
+int glide_forget(void *cell_file);
+static LONG cache_seen;
+
 /* The item's inventory picture: its ItemsTxt record names the file at +0x20 (the code is at
-   +0x80), D2Win #10111 loads it. Kept, and loaded again if a renderer restart takes it away. */
+   +0x80), D2Win #10111 loads it. Kept, and loaded again if a renderer restart takes it away.
+ *
+ * A picture keeps, in its cells, which slot of D2Glide's texture cache holds it, and D2Glide
+ * builds that cache anew on every leave and join. Kept into the next game, the menu's pictures
+ * named slots that were someone else's; drawn, that put a free slot on the used list uncounted,
+ * and when the cache filled the game halted with "Unrecoverable internal error 6f8574ae"
+ * (docs/glide-cache.md). So when the cache is new, every kept picture forgets its slots first. */
 static void *picture_of(DWORD code)
 {
+    if (glide_cache_rebuilt(&cache_seen) && picture_count) {
+        int cells = 0;
+        for (int i = 0; i < picture_count; i++)
+            if (pictures[i].code && cells_ok(pictures[i].cells)) cells += glide_forget(pictures[i].cells);
+        log_line("item menu: the renderer's cache is new -- %d picture(s) forgot their slots", cells);
+    }
     for (int i = 0; i < picture_count; i++)
         if (pictures[i].code == code) {
             if (cells_ok(pictures[i].cells)) return pictures[i].cells;

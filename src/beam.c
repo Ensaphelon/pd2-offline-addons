@@ -506,8 +506,24 @@ static void rebuild_cells(void)
                              art_slant_width, art_slant_height, "slant");
 }
 
+/* glide_guard.c. These cell files are kept for the whole run, and each of their cells keeps which
+   slot of D2Glide's texture cache holds it. The cache is built anew on every leave and join, and
+   an old slot number names someone else's slot in the new one, which is how the cache's books
+   break (docs/glide-cache.md). So when the cache is new, they forget their slots first. */
+BOOL glide_cache_rebuilt(LONG *seen);
+int glide_forget(void *cell_file);
+static LONG cache_seen;
+
+static void forget_if_new_cache(void)
+{
+    if (!glide_cache_rebuilt(&cache_seen)) return;
+    int n = glide_forget(cells_beam) + glide_forget(cells_jet) + glide_forget(cells_slant);
+    if (n) log_line("beam: the renderer's cache is new -- %d frame(s) forgot their slots", n);
+}
+
 static void draw_sprite(void *cells, int frame, int x, int y, int width, int height)
 {
+    forget_if_new_cache();
     /* Generous and entirely zeroed: the fields D2Cmp checks are all happy at zero, and the ones
        nobody has named are better zero than whatever was on the stack. */
     DWORD context[64];
