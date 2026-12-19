@@ -8,14 +8,16 @@
    asks with a packet — which puts the question on the server's thread, where the units may be
    read — and reads what came back on a later frame. */
 
-#define CRAFT_ACTIONS 13         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite,
-                                    11 sockets on a clean base, 12 runewords, 13 the shared stash */
+#define CRAFT_ACTIONS 14         /* 1..7 the recipe families, 8 corruption, 9 selling, 10 favourite,
+                                    11 sockets on a clean base, 12 runewords, 13 the shared stash,
+                                    14 a jewel into a fragment */
 #define CRAFT_ACTION_CORRUPT 8
 #define CRAFT_ACTION_SELL 9
 #define CRAFT_ACTION_FAVORITE 10
 #define CRAFT_ACTION_SOCKET 11
 #define CRAFT_ACTION_RUNEWORD 12 /* never sent: the menu opens its list of runewords (runeword_info) */
 #define CRAFT_ACTION_STASH 13    /* onto a page of the shared stash (shared_stash.c) */
+#define CRAFT_ACTION_FRAGMENT 14 /* a magic or rare jewel into a Jewel Fragment; the key comes back */
 #define CRAFT_FAVORITE_QUERY 0x20 /* not a menu line: "is the hovered item a favourite" (favorites.c) */
 #define CRAFT_STASH_DONE 0x21     /* not a menu line: the last step of a shared-stash move (shared_stash.c) */
 

@@ -118,7 +118,7 @@ static int base_count, recipe_count;
 /* The actions 1..8 (craft.h). */
 static const char *ACTIONS[] = { NULL, "blood", "caster", "hitpower", "safety", "brilliant",
                                  "bountiful", "vampiric", "corrupt", "sell", "favorite", "socket",
-                                 "runeword", "shared stash" };
+                                 "runeword", "shared stash", "fragment" };
 #define ACTION_CORRUPT 8
 
 static DWORD code4(const char *s)
@@ -331,6 +331,24 @@ static void socket_effect(const socket_row *s, int cap, char *out, size_t size)
     out[size - 1] = '\0';
 }
 
+/* --- A jewel into a fragment -------------------------------------------------------------------
+ *
+ * The user (2026-12-16): a line for a magic or rare jewel that turns it into a Jewel Fragment, the
+ * fragment lying where the jewel lay. PD2's CubeMain row 1494, "Jewel -> Jewel Fragments": a key
+ * and one jewel of any quality; the output is the key itself ("useitem") and a fragment
+ * ("output b"). The rows above it take 2..15 jewels at once; with one jewel in the cube only this
+ * one fits. Keys are not one of PD2's materials (+0x37E630 has no slot for the key's row, 35), so
+ * the key comes from the inventory, the cube, or the stash while it is open, a stack as well as a
+ * single one, and goes back where it was. */
+#define QUALITY_MAGIC 4
+#define QUALITY_RARE  6
+
+static BOOL fragment_recipe(BYTE *item)
+{
+    DWORD quality = *(DWORD *)data_of(item);
+    return code_of(item) == code4("jew") && (quality == QUALITY_MAGIC || quality == QUALITY_RARE);
+}
+
 /* The material tab's number for an item code: its row among the misc items, which is its ItemsTxt
    index less that of the first misc item, the elixir (PD2 +0x37F070 adds the weapon and armour
    counts back). Counted in the game's own table, which — unlike a parse of Misc.txt — has no row
@@ -520,7 +538,8 @@ static BOOL return_item(void *game, BYTE *player, BYTE *item, int page, int x, i
 
 static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
 {
-    if (action < 1 || (action > ACTION_CORRUPT && action != CRAFT_ACTION_SOCKET)) return;
+    if (action < 1 || (action > ACTION_CORRUPT && action != CRAFT_ACTION_SOCKET && action != CRAFT_ACTION_FRAGMENT))
+        return;
     BYTE *item = find_unit(game, item_id, 4);
     if (!item || !data_of(item)) { log_line("craft: no item %lu", (unsigned long)item_id); return; }
     BYTE *inv = *(BYTE **)(player + UNIT_INVENTORY);
@@ -553,6 +572,9 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
         log_line("craft: socket on '%s' (quality %lu, ilvl %lu): the recipe rolls %d-%d, this one takes up to %d",
                  base_name, (unsigned long)*(DWORD *)data_of(item),
                  (unsigned long)*(DWORD *)(data_of(item) + ITEMDATA_LEVEL), s->lo, s->hi, cap);
+    } else if (action == CRAFT_ACTION_FRAGMENT) {
+        if (!fragment_recipe(item)) { say("only a magic or rare jewel turns into a fragment"); return; }
+        want[n++] = code4("key");
     } else {
         const char *category = category_of(base);
         const recipe_row *r = category ? recipe_for(category, ACTIONS[action]) : NULL;
@@ -626,7 +648,7 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
         if (!ok && *(BYTE **)(inv + INV_CURSOR) == item) return_item(game, player, item, page, x, y);
     }
     int cell = 0;
-    struct { DWORD id; int page, x, y; } came[3];
+    struct { DWORD id, code; int page, x, y; } came[3];
     int n_came = 0;
     for (int i = 0; ok && i < n; i++) {
         char name[5];
@@ -636,6 +658,7 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
             int from = page_of(it);
             if (from != PAGE_CUBE) {
                 came[n_came].id = id_of(it);
+                came[n_came].code = plan[i].code;
                 came[n_came].page = from;
                 came[n_came].x = x_of(it);
                 came[n_came].y = y_of(it);
@@ -667,6 +690,22 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
         transmute(game, player);
         BYTE *result = NULL;
         int left = 0, others = 0;
+        /* An ingredient a recipe hands back ("useitem", the fragment's key) may come out as another
+           unit of the same code: it is then that ingredient, and goes back to where it lay. */
+        for (int k = 0; k < n_came; k++) {
+            BYTE *was_there = find_unit(game, came[k].id, 4);
+            if (was_there && data_of(was_there) && page_of(was_there) == PAGE_CUBE) continue;
+            for (BYTE *it = first_item(player); it; it = next_item(it)) {
+                if (page_of(it) != PAGE_CUBE || code_of(it) != came[k].code || id_of(it) == item_id) continue;
+                BOOL taken = FALSE;
+                for (int j = 0; j < n_came; j++) taken |= came[j].id == id_of(it);
+                if (taken) continue;
+                log_line("craft: ingredient item %lu came back as item %lu", (unsigned long)came[k].id,
+                         (unsigned long)id_of(it));
+                came[k].id = id_of(it);
+                break;
+            }
+        }
         for (BYTE *it = first_item(player); it; it = next_item(it)) {
             if (page_of(it) != PAGE_CUBE) continue;
             left++;
@@ -682,6 +721,7 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
                                   || (action == ACTION_CORRUPT && unit_stat && unit_stat(result, STAT_CORRUPTED, 0))
                                   || (action == CRAFT_ACTION_SOCKET
                                       && (*(DWORD *)(data_of(result) + ITEMDATA_FLAGS) & ITEM_SOCKETED)));
+        if (action == CRAFT_ACTION_FRAGMENT) changed = result && code_of(result) == code4("jewf");
         if (result && !others && changed) {
             char made[5];
             code_text(code_of(result), made);
@@ -691,6 +731,8 @@ static void craft_on_server(void *game, BYTE *player, DWORD item_id, int action)
                 DWORD got = unit_stat(result, STAT_SOCKETS, 0);
                 log_line("craft: %lu socket(s); the cap read beforehand was %d", (unsigned long)got, cap);
                 say("%lu socket%s", (unsigned long)got, got == 1 ? "" : "s");
+            } else if (action == CRAFT_ACTION_FRAGMENT) {
+                say("a Jewel Fragment where the jewel was");
             } else {
                 say("%s: done", ACTIONS[action]);
             }
@@ -1376,6 +1418,16 @@ static void query_on_server(void *game, BYTE *player, DWORD item_id)
                 o->why[sizeof o->why - 1] = '\0';
                 o->possible = !o->why[0];
             }
+        }
+        if (fragment_recipe(item) && a.count < CRAFT_ACTIONS) {
+            craft_option *o = &a.option[a.count++];
+            memset(o, 0, sizeof *o);
+            o->action = CRAFT_ACTION_FRAGMENT;
+            _snprintf(o->family, sizeof o->family, "fragment");
+            need(o, code4("key"), have_of(player, code4("key"), item));
+            _snprintf(o->effect, sizeof o->effect, "a Jewel Fragment in its place; the key stays");
+            if (o->need[0].have < 1) _snprintf(o->why, sizeof o->why, "no key");
+            o->possible = !o->why[0];
         }
         {
             /* Runewords: one line that opens their list, answered alongside (runewords_answer). */

@@ -81,6 +81,29 @@ The menu reads the same cap before anything moves. It shows the range this item 
 
 A cap of 0 sets nothing: the ingredients would be used up and the item stay as it was. So such a base is shown greyed out with "this base takes no sockets", and the server refuses it too.
 
+## A jewel into a fragment
+
+A magic or rare jewel gets a Fragment line (added 2026-12-16). It runs PD2's CubeMain row 1494, "Jewel -> Jewel Fragments", the same way as a craft:
+- **Inputs.** A key (`key,qty=1`) and one jewel of any quality (`jew`).
+- **Outputs.** The key itself (`useitem`) and one Jewel Fragment (`output b`).
+- **Other rows.** The rows above it, 1480–1493, take 2 to 15 jewels at once. With one jewel in the cube only row 1494 fits, and no other two-input row takes a key and one jewel.
+
+The menu leaves the line out for any other quality, though the recipe would take one: the user asked for magic and rare jewels only.
+
+**The key.** PD2 does not keep keys in its material tabs. Its material lookup (`+0x37E630`) has no slot for the key's misc row (35), and its second list (`+0x37DEE0`) names only map items. So the key comes from the inventory, the cube, or the stash while it is open. It can be a single key or a stack. It goes back where it lay, with its count unchanged. If the key comes out of the transmute as another unit, that unit is taken for it and goes back to the key's place.
+
+**Where things end up.** The fragment goes where the jewel lay, and the line says "a Jewel Fragment where the jewel was". With no key, the line is grey with a key count of 0. If the game makes nothing of it, the jewel and the key both go back.
+
+**Checked in a harness** on 2026-12-16, with the moves and the transmute faked as row 1494 does them:
+- the line shows for magic and rare jewels only;
+- a stack of keys comes back with its count;
+- a key that comes back as another unit goes to the key's place;
+- no key moves nothing;
+- a unique jewel is refused;
+- a transmute that makes nothing puts both back.
+
+PD2's own transmute has not yet been run with it in the game.
+
 ## Checked against
 
 Every address is compared against the bytes it was read from before it is used. A PD2 update turns the feature off and says so in the log, rather than calling into the wrong place. The socket cap, D2Common `#11151`, is checked the same way, and without it the Socket line is left out.
