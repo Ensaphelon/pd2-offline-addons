@@ -40,7 +40,7 @@ The Runeword line opens a list of every runeword the base takes, in the menu's p
 - **Choosing.** Up and down move by one. Left and right move a column. PgUp, PgDn and the mouse wheel turn a page. The mouse picks what it is over.
 - **Making it.** A, Enter or a click arms the chosen runeword. The line under the grid turns orange and names the runes it will use. The same again makes it, because a rune once in a socket does not come out.
 - **Leaving.** B, Esc, Backspace or a right click go back to the menu. LB or ~ close the menu.
-- **Zoom.** The list is too wide to grow with a panel under the UI zoom ([ui-zoom.md](ui-zoom.md)). So it is drawn as it is, and the mouse is read where it is on the screen.
+- **Size and place.** The menu, the list and the line that says what came of it are drawn on the screen, not on a panel that is drawn larger: beside where the cursor was, never past the screen's edges, as large as Options > ADDON OPTIONS > FONT SETTINGS > TOOLTIPS says and at most as large as fits. The larger, the fewer runewords to a page. The mouse is read where it is on the screen.
 
 **Where the runes come from.** From the material tab first. Then, if the tab runs short, a single rune lying loose in the inventory. A stack in the inventory is left alone: the game would put the whole stack on the cursor. The menu's counts are those two sources together.
 

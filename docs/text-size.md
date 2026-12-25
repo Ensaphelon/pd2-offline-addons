@@ -52,3 +52,9 @@ PD2's is not, `pd2addons.log` says that larger labels may overlap.
 - Larger labels fill the screen sooner, so in a very big pile more of them may be left out (D2Client's 12 tries,
   and its limit of 48).
 - One item under the cursor without Alt.
+
+## What is written under an enemy's name
+
+`enemy_info`, ENEMY INFO in the menu. D2Client draws an enemy's kind and immunities from two calls, +0xC3D96 (to +0xC1A20)
+and +0xC3DA0 (to +0xC19B0), in font 6, and measures them in it. Much else is written in font 6, so the font is made
+larger only while those two run; the lines' places follow. The name and its bar keep their size. Not yet seen in a game.

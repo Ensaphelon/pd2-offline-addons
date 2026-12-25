@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <xinput.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "d2.h"
@@ -84,7 +85,6 @@ enum { WHITE = 0, RED = 1, GREEN = 2, BLUE = 3, GOLD = 4, GREY = 5, TAN = 7, ORA
 static BOOL open_now;
 static DWORD item_id;
 static int chosen;
-static int anchor_x, anchor_y;
 static craft_info shown;
 static BOOL have_info;
 static DWORD asked_at;
@@ -97,6 +97,7 @@ static int box_x0, box_y0, box_x1, box_y1, rows_y0, row_h, rows_drawn;
 static int mouse_was_x = -1, mouse_was_y = -1;
 static BOOL click_eaten;
 
+static int anchor_x, anchor_y;
 static int mouse_x(void) { return (int)*D2CLIENT_VAR(DWORD, D2C_MOUSE_X); }
 static int mouse_y(void) { return (int)*D2CLIENT_VAR(DWORD, D2C_MOUSE_Y); }
 
@@ -113,19 +114,61 @@ static int rw_x0, rw_y0, rw_cell_w, rw_cell_h = 18, rw_gap, rw_rows = 1, rw_cols
 static int rw_first, rw_drawn;
 static int rw_mouse_was_x = -1, rw_mouse_was_y = -1;
 
-/* The list is drawn as it is, not stretched with a panel (ui_zoom.c), so its mouse is the one on
-   the screen. */
+/* The menu, the list and the toast lie on the screen, not on the panel under them, which may be drawn
+   larger (ui_zoom.c). They go beside where the cursor was on the screen when the menu opened, as large
+   as Options > ADDON OPTIONS > FONT SETTINGS > TOOLTIPS says, at most as large as fits, and never past
+   the screen's edges. Everything is laid out at its own size from the box's top left corner, and
+   stretched about that corner while it is drawn. */
+#define EDGE        4
+#define BAR_BELOW   50               /* the control bar */
+int text_size_get(int kind);
+BOOL ui_zoom_stretch_begin(float s, float x, float y);
+void ui_zoom_stretch_end(void);
+static float box_scale = 1.0f;       /* as last drawn */
+
+static float scale_wanted(void) { return (float)text_size_get(1) / 100.0f; }
+
+/* Where a box of w by h goes, `beside` right or else left of the anchor and `above` its height, and
+   from there on it is drawn scaled. *x, *y: its corner. TRUE: ui_zoom_stretch_end is to follow. */
+static BOOL place_box(int w, int h, float scale, int beside, int above, int *x, int *y)
+{
+    int screen_w = (int)*D2CLIENT_VAR(DWORD, D2C_SCREEN_W), screen_h = (int)*D2CLIENT_VAR(DWORD, D2C_SCREEN_H);
+    int ax = anchor_x, ay = anchor_y;
+    ui_zoom_screen_point(&ax, &ay);
+    float fit_w = (float)(screen_w - 2 * EDGE) / (float)w, fit_h = (float)(screen_h - BAR_BELOW - EDGE) / (float)h;
+    if (scale > fit_w) scale = fit_w;
+    if (scale > fit_h) scale = fit_h;
+    for (;;) {
+        int sw = (int)((float)w * scale), sh = (int)((float)h * scale);
+        *x = ax + beside;
+        if (*x + sw > screen_w - EDGE) *x = ax - beside - sw;
+        if (*x < EDGE) *x = screen_w - EDGE - sw;         /* room on neither side: to the right edge */
+        if (*x < EDGE) *x = EDGE;
+        *y = ay - above;
+        if (*y + sh > screen_h - BAR_BELOW) *y = screen_h - BAR_BELOW - sh;
+        if (*y < EDGE) *y = EDGE;
+        box_scale = scale;
+        if (ui_zoom_stretch_begin(scale, (float)*x, (float)*y)) return TRUE;
+        if (scale == 1.0f) return FALSE;
+        scale = 1.0f;                                     /* no stretch to be had */
+    }
+}
+
+/* The mouse in the box's own size. */
 static void screen_mouse(int *x, int *y)
 {
     *x = mouse_x();
     *y = mouse_y();
     ui_zoom_screen_point(x, y);
+    *x = box_x0 + (int)floorf((float)(*x - box_x0) / box_scale);
+    *y = box_y0 + (int)floorf((float)(*y - box_y0) / box_scale);
 }
 
 /* Which line the mouse is over, or -1. */
 static int row_under_mouse(void)
 {
-    int mx = mouse_x(), my = mouse_y();
+    int mx, my;
+    screen_mouse(&mx, &my);
     if (!rows_drawn || mx < box_x0 || mx >= box_x1 || my < rows_y0) return -1;
     int i = (my - rows_y0) / row_h;
     return i < rows_drawn ? i : -1;
@@ -133,8 +176,8 @@ static int row_under_mouse(void)
 
 static BOOL mouse_in_box(void)
 {
-    int mx = mouse_x(), my = mouse_y();
-    if (rw_view) screen_mouse(&mx, &my);
+    int mx, my;
+    screen_mouse(&mx, &my);
     return mx >= box_x0 && mx < box_x1 && my >= box_y0 && my < box_y1;
 }
 
@@ -192,16 +235,6 @@ static void close_menu(void) { open_now = FALSE; rw_view = FALSE; }
 /* For calls.c: the menu is open, and where the mouse is, in game pixels. */
 BOOL item_menu_open(void) { return open_now; }
 
-/* For ui_zoom.c, which moves the whole menu (or its toast) by one point: where it was opened.
-   The list of runewords is too wide to grow with a panel: its point is above the panels' zone,
-   which ui_zoom.c leaves where it is. */
-BOOL item_menu_anchor(int *x, int *y)
-{
-    if (!open_now && !toast[0]) return FALSE;
-    *x = anchor_x;
-    *y = open_now && rw_view ? -1 : anchor_y;
-    return TRUE;
-}
 void item_menu_mouse(int *x, int *y) { *x = mouse_x(); *y = mouse_y(); }
 
 static int option_count(void) { return have_info ? shown.count : 0; }
@@ -314,6 +347,7 @@ static void rw_back(void)
     rw_view = FALSE;
     mouse_was_x = mouse_x();
     mouse_was_y = mouse_y();
+    rows_drawn = 0;
 }
 
 static void rw_select(int i)
@@ -651,13 +685,19 @@ static void frame_around(int x0, int y0, int x1, int y1)
 
 static void draw_runewords(int screen_w, int screen_h, int line)
 {
+    /* At its own size it has this much of the screen. */
+    float scale = scale_wanted();
+    screen_w = (int)((float)(screen_w - 2 * EDGE) / scale);
+    screen_h = (int)((float)(screen_h - EDGE) / scale + (float)BAR_BELOW * (1.0f - 1.0f / scale));
     rw_sync();
     if (!have_rw) {
         if (GetTickCount() - rw_asked_at > 1500) { rw_back(); return; }
-        int x = anchor_x + 24, y = anchor_y - 16;
+        int x, y;
+        BOOL stretched = place_box(60, line + 16, scale, 24, 16, &x, &y);
         background(x, y, x + 60, y + line + 16);
         box_x0 = x; box_y0 = y; box_x1 = x + 60; box_y1 = y + line + 16;
         text_at(L"...", x + 10, y + 8, GREY, line);
+        if (stretched) ui_zoom_stretch_end();
         return;
     }
 
@@ -742,14 +782,9 @@ static void draw_runewords(int screen_w, int screen_h, int line)
     int widths[4] = { width_of(head), rw.problem[0] ? width_of(problem) : 0, width_of(detail), width_of(keys) };
     for (int i = 0; i < 4; i++) if (widths[i] > w) w = widths[i];
     w += 2 * pad;
-    if (w > screen_w) w = screen_w;
     int h = 8 + head_h + rows * rw_cell_h + foot_h + 8;
-    int x = anchor_x + 24, y = anchor_y - 16;
-    if (x + w > screen_w) x = anchor_x - 24 - w;
-    if (x < 0) x = (screen_w - w) / 2;
-    if (x < 0) x = 0;
-    if (y + h > screen_h - 50) y = screen_h - 50 - h;
-    if (y < 0) y = 0;
+    int x, y;
+    BOOL stretched = place_box(w, h, scale, 24, 16, &x, &y);
 
     background(x, y, x + w, y + h);
     box_x0 = x; box_y0 = y; box_x1 = x + w; box_y1 = y + h;
@@ -782,6 +817,7 @@ static void draw_runewords(int screen_w, int screen_h, int line)
     text_at(detail, x + pad, cy, detail_colour, line);
     cy += line + 4;
     text_at(keys, x + pad, cy, GREY, line);
+    if (stretched) ui_zoom_stretch_end();
 }
 
 void shared_stash_client_watch(void);
@@ -813,11 +849,11 @@ void item_menu_draw(void)
 
     if (!open_now && toast[0] && GetTickCount() - toast_at < 3000) {
         int w = width_of(toast) + 16;
-        int x = anchor_x + 18, y = anchor_y - 10;
-        if (x + w > screen_w) x = screen_w - w;
-        if (y < 0) y = 0;
+        int x, y;
+        BOOL stretched = place_box(w, line + 6, scale_wanted(), 18, 10, &x, &y);
         rect(x, y, x + w, y + line + 6, 0, 1);
         text_at(toast, x + 8, y + 3, GOLD, line);
+        if (stretched) ui_zoom_stretch_end();
     }
     if (!open_now) { set_font(old_font); return; }
 
@@ -860,11 +896,8 @@ void item_menu_draw(void)
     }
     int w = nothing ? 220 : effect_x + effect_w + 14;
     int h = 8 + (problem ? line + 8 : 0) + rows * row + 6 + line + 8;
-    int x = anchor_x + 24, y = anchor_y - 16;
-    if (x + w > screen_w) x = anchor_x - 24 - w;
-    if (x < 0) x = 0;
-    if (y + h > screen_h - 50) y = screen_h - 50 - h;
-    if (y < 0) y = 0;
+    int x, y;
+    BOOL stretched = place_box(w, h, scale_wanted(), 24, 16, &x, &y);
 
     background(x, y, x + w, y + h);
     box_x0 = x; box_y0 = y; box_x1 = x + w; box_y1 = y + h;
@@ -931,6 +964,7 @@ void item_menu_draw(void)
     cy += 6;
     text_at(nothing ? L"B: close" : can_sell() ? L"A: make    Y / Space: sell    B: close"
                                               : L"A: make    B: close", x + 12, cy, GREY, line);
+    if (stretched) ui_zoom_stretch_end();
     set_font(old_font);
 }
 

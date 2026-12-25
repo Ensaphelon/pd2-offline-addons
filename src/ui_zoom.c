@@ -59,6 +59,7 @@ static const DWORD cursor_sites[] = { 0x29D98, 0x43F0D, 0x4438D, 0x71AB6, 0x71B4
 #define BAR_CLEAR     67      /* the art ends at least this far above the bottom: the bar is 64 high */
 #define ZONE_LEFT     450     /* a left panel's parts reach 428 left of the seam (PD2's page buttons) */
 #define ZONE_RIGHT    330     /* a right panel's, 320 right of it */
+#define PART_ZONE     326     /* a panel's own parts, from its left edge; the frame beside it is further out */
 #define ZONE_TOP      40      /* above: the hovered monster's name, buffs, messages */
 #define ZONE_BELOW    480     /* below the block's bottom: the control bar */
 #define BAR_MIDDLE    64      /* the control bar: 64 high in the middle ... */
@@ -83,11 +84,29 @@ static volatile LONG shots_wanted;   /* `panel_shots = on` */
 /* The stretch of the frame being drawn, decided at its first drawing call (by then D2 has handled
    the input that opens or closes a panel), and of the frame on screen, which the mouse is on.
    p' = c + (p - c) * s, the same for both sides. */
-struct frame { BOOL on; float s, cx, cy; int w, h, open; };
+struct box { float x0, y0, x1, y1; };
+struct frame {
+    BOOL on;
+    float s, cx, cy;
+    int w, h, open;
+    BOOL part;              /* only a part of the right panel is shown (inv_tabs.c): D2's box of it, */
+    struct box from, to;    /* and the box it takes on the screen */
+};
 static struct frame cur, shown;
 static BOOL fresh = TRUE;            /* no drawing call yet since the last swap */
 static DWORD draw_thread;
 static void decide(void);
+extern volatile LONG frame_serial;     /* frame.c */
+
+/* inv_tabs.c: one half of the inventory shown alone, D2's box of it and the screen's. */
+BOOL inv_tabs_view(float from[4], float to[4]);
+void inv_tabs_frame(void);
+/* hud.c: a text of BH's moved with the bar it belongs to; the next frame's style. */
+void hud_text(DWORD caller, const wchar_t *text, int *x, int *y);
+void hud_frame(void);
+int hud_style_get(void);                 /* text_size.c */
+extern int hud_on;
+int inventory_tabs_get(void);            /* text_size.c */
 
 /* hd_items.c: item pictures drawn from upscaled copies, which rides on the thunks and the vertex
    hooks here. */
@@ -103,7 +122,6 @@ void hd_items_frame(void);
 
 /* Boxes, on the screen, of what was drawn stretched on each side (0 left, 1 right) and of PD2's
    strip of panel tabs: the mouse is turned back over the first two and not over the strip. */
-struct box { float x0, y0, x1, y1; };
 static const struct box no_box = { 1e9f, 1e9f, -1e9f, -1e9f };
 static struct box frame_box[2], shown_box[2], frame_strip, shown_strip;
 
@@ -118,6 +136,47 @@ static void grow(struct box *b, float x0, float y0, float x1, float y1)
 static __inline BOOL in_box(const struct box *b, int x, int y)
 {
     return (float)x >= b->x0 && (float)x < b->x1 && (float)y >= b->y0 && (float)y < b->y1;
+}
+
+/* --- The world nearer ------------------------------------------------------------------------------
+ * text_size.c's `world_zoom`; see docs/world-zoom.md. D2 draws the world before the interface, which
+ * D2GL's stage tells apart. While it is the world's, every vertex is taken z times further from the
+ * point the character stands at: the screen's middle, or that of the half an open panel leaves. What
+ * the interface draws for things in the world (names, the labels of dropped items) is only moved. */
+
+int world_zoom_get(void);
+static struct world { BOOL on; float z, tx, ty; } world;     /* p' = p * z + t; settled between frames */
+static BOOL world_ready;                                     /* the calls that draw names are followed */
+static volatile int in_world;                                /* inside one of them */
+
+static void world_frame(void)
+{
+    int percent = world_zoom_get();
+    BOOL was = world.on;
+    world.on = world_ready && percent > 100 && d2.d2client && *D2CLIENT_VAR(void *, D2C_PLAYER);
+    if (!world.on) return;
+    int w = *D2CLIENT_VAR(int, D2C_SCREEN_W), h = *D2CLIENT_VAR(int, D2C_SCREEN_H);
+    int open = *D2CLIENT_VAR(int, D2C_PANELS_OPEN), x = w / 2;
+    if (open == OPEN_RIGHT) x -= w / 4;
+    if (open == OPEN_LEFT) x += w / 4;
+    /* The hair more keeps a pixel's middle off the line between two of a texture's, where two tiles
+       side by side could round apart: z is in twentieths, so it falls a quarter of a step beside. */
+    world.z = (float)percent / 100.0f;
+    world.tx = (float)x * (1.0f - world.z) + 0.0125f;
+    world.ty = (float)(h / 2) * (1.0f - world.z) + 0.0125f;
+    static BOOL told;
+    if (!was && !told) {
+        told = TRUE;
+        log_line("ui zoom: the world x%.2f about %d,%d", world.z, x, h / 2);
+    }
+}
+
+#define ENEMY_Y 0x20
+
+static __inline void nearer(float *xy)
+{
+    xy[0] = xy[0] * world.z + world.tx;
+    xy[1] = xy[1] * world.z + world.ty;
 }
 
 static __inline int round_i(float v) { return (int)floorf(v + 0.5f); }
@@ -226,6 +285,7 @@ static BOOL find_d2gl_mouse(HMODULE gl)
 static BOOL on_stretched(int x, int y)
 {
     if (!shown.on) return FALSE;
+    if (shown.part) return in_box(&shown.to, x, y);
     if (y >= shown.h - BAR_MIDDLE || ((x < ORB_LEFT || x >= shown.w - ORB_RIGHT) && y >= shown.h - BAR_ORBS))
         return FALSE;
     if (in_box(&shown_strip, x, y)) return FALSE;
@@ -237,6 +297,18 @@ static BOOL on_stretched(int x, int y)
 struct dialog { BOOL on; float s, cx, cy; struct box from, to; };
 static struct dialog frame_dialog, shown_dialog;
 
+/* Whether the mouse is on the world: no panel or window open, and above the control bar, as D2 has it. */
+#define BAR_HEIGHT 47
+static BOOL mouse_on_world(int y)
+{
+    static const BYTE windows[] = { 1, 2, 3, 4, 8, 9, 11, 12, 14, 15, 20, 22, 23, 24, 25, 26, 28, 29, 30, 33, 36, 37 };
+    if (!world.on || !mouse_repointed || *D2CLIENT_VAR(int, D2C_PANELS_OPEN)) return FALSE;
+    if (y >= *D2CLIENT_VAR(int, D2C_SCREEN_H) - BAR_HEIGHT) return FALSE;
+    const DWORD *ui = D2CLIENT_VAR(DWORD, D2C_UI_VARS);
+    for (int i = 0; i < (int)sizeof windows; i++) if (ui[windows[i]]) return FALSE;
+    return TRUE;
+}
+
 /* Game coordinates of D2's to where they are on the screen, and back. */
 static BOOL stretch_point(int *x, int *y)
 {
@@ -246,7 +318,14 @@ static BOOL stretch_point(int *x, int *y)
         *y = (int)floorf(d->cy + ((float)*y + 0.5f - d->cy) * d->s);
         return TRUE;
     }
-    if (!shown.on) return FALSE;
+    if (world.on && mouse_on_world(*y)) {
+        int wx = (int)floorf(((float)*x + 0.5f) * world.z + world.tx), wy = (int)floorf(((float)*y + 0.5f) * world.z + world.ty);
+        if (!mouse_on_world(wy)) return FALSE;
+        *x = wx;
+        *y = wy;
+        return TRUE;
+    }
+    if (!shown.on || (shown.part && !in_box(&shown.from, *x, *y))) return FALSE;
     int px = (int)floorf(shown.cx + ((float)*x + 0.5f - shown.cx) * shown.s);
     int py = (int)floorf(shown.cy + ((float)*y + 0.5f - shown.cy) * shown.s);
     if (!on_stretched(px, py)) return FALSE;
@@ -261,6 +340,11 @@ static void unstretch_point(int *x, int *y)
     if (d->on && in_box(&d->to, *x, *y)) {
         *x = (int)floorf(d->cx + ((float)*x + 0.5f - d->cx) / d->s);
         *y = (int)floorf(d->cy + ((float)*y + 0.5f - d->cy) / d->s);
+        return;
+    }
+    if (mouse_on_world(*y)) {
+        *x = (int)floorf(((float)*x + 0.5f - world.tx) / world.z);
+        *y = (int)floorf(((float)*y + 0.5f - world.ty) / world.z);
         return;
     }
     if (!on_stretched(*x, *y)) return;
@@ -281,10 +365,12 @@ static void update_vis_mouse(void)
     vis_mouse[1] = y;
 }
 
+static BOOL own_message;                 /* D2Client's to itself, in its own coordinates */
+
 /* From pad_cursor.c's window procedure, which sits under PD2's and so sees game coordinates. */
 LPARAM ui_zoom_mouse(UINT msg, LPARAM lp)
 {
-    if (!shown.on && !shown_dialog.on) return lp;
+    if (own_message || (!shown.on && !shown_dialog.on && !world.on)) return lp;
     switch (msg) {
     case WM_MOUSEMOVE: case WM_MOUSEHOVER:
     case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
@@ -317,6 +403,12 @@ static const set_cursor_pos_fn set_cursor_pos_hooks[3] = { set_cursor_pos_0, set
 /* D2Client sends itself WM_MOUSEMOVE at its own cursor, so what is under it is looked at again. */
 static LRESULT WINAPI our_send_message(HWND window, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_MOUSEMOVE && !own_message && world.on && mouse_on_world(0)) {
+        own_message = TRUE;
+        LRESULT result = real_send_message(window, msg, wp, lp);
+        own_message = FALSE;
+        return result;
+    }
     if (msg == WM_MOUSEMOVE && (shown.on || shown_dialog.on)) {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         if (stretch_point(&x, &y)) lp = MAKELPARAM(x, y);
@@ -352,6 +444,7 @@ enum {
     M_NONE,     /* drawn as given */
     M_SCALE,    /* its position moved; its vertices scaled by s about (ax, ay) */
     M_ARGS,     /* every position it was given moved; its vertices as they come */
+    M_AWAY,     /* not in the part of the panel that is shown: its vertices are not handed on */
     M_UNDO,     /* found to be the frame around the panels after its position was moved: moved back */
 };
 enum { BOX_NONE, BOX_PANEL, BOX_STRIP };
@@ -359,6 +452,7 @@ enum { BOX_NONE, BOX_PANEL, BOX_STRIP };
 struct call {
     DWORD ret;
     BYTE kind, mode, box, side;
+    BYTE cut;                   /* M_SCALE: cut to the part of the panel that is shown */
     int hd;                     /* hd_items.c's entry for its picture, + 1; 0: none; below 0: the entry,
                                    negated, of a picture it may draw again over HD ones */
     int pw, ph;                 /* hd_items.c: its picture's size, when known (else 0), ... */
@@ -375,14 +469,13 @@ static int depth;
 static BOOL census_on;
 static void census_text(int kind, DWORD caller, int x, int y);
 
+static BOOL in_strip;                      /* inv_tabs.c draws PD2's strip of tabs */
 static volatile int in_bar, in_cursor;     /* inside the control bar's call, the cursor's */
 static BOOL cursor_stretched;              /* D2's cursor is over a stretched panel this frame */
 static DWORD overlay_from, overlay_to;     /* PD2's pad-hint overlay */
 static DWORD self_from, self_to;           /* this DLL */
 static DWORD borders[BORDERS];             /* callers found drawing the frame around the panels */
 static int nborders;
-static int group_x, group_y;               /* item_menu.c's menu: one anchor for all of it */
-static BOOL group_on;
 
 typedef DWORD (__fastcall *text_width_fn)(const wchar_t *text);
 typedef WORD (__fastcall *font_height_fn)(void);
@@ -415,6 +508,7 @@ static void name_of(DWORD address, char *out, size_t size)
    are centred on what they are for and kept on the screen, so for them the whole half counts. */
 static int side_at(int x, int y, BOOL half)
 {
+    if (cur.part) return in_box(&cur.from, x, y) ? 1 : -1;
     if (y < ZONE_TOP || (float)y > cur.cy + ART_ABOVE + ZONE_BELOW) return -1;
     if ((float)x >= cur.cx)
         return (cur.open & OPEN_RIGHT) && (half || (float)x <= cur.cx + ZONE_RIGHT) ? 1 : -1;
@@ -446,6 +540,7 @@ static void move_picture(struct call *c, DWORD *regs, int *px, int *py)
 
 static BOOL in_dialog;
 static void place_in_dialog(struct call *c, DWORD *regs);
+static void place_in_part(struct call *c, DWORD *regs, BOOL ours);
 
 /* A call no other drawing call made: whether it is a panel's, and if so its arguments moved. */
 static void place(struct call *c, DWORD caller, DWORD *regs)
@@ -453,7 +548,7 @@ static void place(struct call *c, DWORD caller, DWORD *regs)
     if (in_dialog) { place_in_dialog(c, regs); return; }
     BYTE stage = *gl_stage;
     if (in_bar || stage == 0 || stage == 2) return;
-    if (caller >= overlay_from && caller < overlay_to) {
+    if (in_strip || (caller >= overlay_from && caller < overlay_to)) {
         c->box = BOX_STRIP;
         return;
     }
@@ -465,12 +560,12 @@ static void place(struct call *c, DWORD caller, DWORD *regs)
     else { px = (int *)&regs[5]; py = (int *)&regs[9]; }   /* fastcall (text, x, y ...): edx, the stack */
 
     BOOL ours = caller >= self_from && caller < self_to;
+    if (cur.part && !in_cursor) { place_in_part(c, regs, ours); return; }
     int side;
-    if (ours && group_on) side = side_at(group_x, group_y, FALSE);
-    else if (in_cursor && !ours) side = cursor_stretched ? 2 : -1;    /* follows the cursor */
+    if (in_cursor && !ours) side = cursor_stretched ? 2 : -1;    /* follows the cursor */
     else side = side_at(*px, *py, c->kind == K_FRAMED);
     if (side < 0) return;
-    if (side < 2 && !(ours && group_on) && in_box(&shown_strip, *px, *py)) return;   /* a hint on the strip */
+    if (side < 2 && in_box(&shown_strip, *px, *py)) return;   /* a hint on the strip */
     c->side = (BYTE)(side & 1);
     c->box = side < 2 ? BOX_PANEL : BOX_NONE;
 
@@ -499,6 +594,61 @@ static void place(struct call *c, DWORD caller, DWORD *regs)
     move_picture(c, regs, px, py);
 }
 
+/* Out of sight, for what D2GL draws from the call's arguments itself. */
+#define AWAY (-20000)
+
+/* A call while only a part of the right panel is shown: what is in the part goes with it, cut at its
+   edges (see cut_to_part); the rest of the panel is not drawn, nor is text that others put where the
+   part now is (the level's name, the game's time). */
+static void place_in_part(struct call *c, DWORD *regs, BOOL ours)
+{
+    const struct box *f = &cur.from, *t = &cur.to;
+    int *px, *py;
+    if (IS_IMAGE(c->kind)) { px = (int *)&regs[10]; py = (int *)&regs[11]; }
+    else if (c->kind <= K_LINE) { px = (int *)&regs[9]; py = (int *)&regs[10]; }
+    else { px = (int *)&regs[5]; py = (int *)&regs[9]; }
+    float x = (float)*px, y = (float)*py;
+    BOOL panel = x >= f->x0 - 2.0f && x <= f->x0 + PART_ZONE && y > (float)(-*D2CLIENT_VAR(int, D2C_PANEL_DY) - ART_ABOVE + 5)
+                 && y < (float)(cur.h - BAR_CLEAR);
+
+    if (c->kind == K_FRAMED) {                        /* a tooltip: beside what it is for */
+        if (x < f->x0 || x > f->x0 + PART_ZONE) return;
+        *px = round_i(sx(x));
+        *py = round_i(sy(y < f->y0 ? f->y0 : y > f->y1 ? f->y1 : y));
+        c->mode = M_ARGS;
+        return;
+    }
+    if (!panel) {
+        if (!IS_IMAGE(c->kind) && c->kind > K_LINE && !ours && x >= t->x0 && x < t->x1 && y >= t->y0 && y < t->y1 - 4.0f)
+            *px = AWAY;
+        return;
+    }
+    c->side = 1;
+    c->box = BOX_PANEL;
+    if (IS_IMAGE(c->kind)) {
+        move_picture(c, regs, px, py);
+        c->cut = TRUE;
+    } else if (c->kind == K_RECT || c->kind == K_LINE) {
+        int *a = (int *)&regs[9];
+        float r[4];
+        for (int i = 0; i < 4; i += 2) {
+            r[i] = sx((float)a[i]);
+            r[i + 1] = sy((float)a[i + 1]);
+            r[i] = r[i] < t->x0 ? t->x0 : r[i] > t->x1 ? t->x1 : r[i];
+            r[i + 1] = r[i + 1] < t->y0 ? t->y0 : r[i + 1] > t->y1 ? t->y1 : r[i + 1];
+        }
+        BOOL gone = c->kind == K_RECT ? r[0] == r[2] || r[1] == r[3] : r[0] == r[2] && r[1] == r[3];
+        for (int i = 0; i < 4; i++) a[i] = gone ? AWAY : round_i(r[i]);
+        c->mode = M_ARGS;
+    } else if (y <= f->y0 || y > f->y1 + 2.0f) {     /* text stands on its y */
+        *px = AWAY;
+        c->mode = hd_text() ? M_ARGS : M_AWAY;
+    } else {
+        place_in_dialog(c, regs);
+        c->cut = c->mode == M_SCALE;
+    }
+}
+
 /* regs: what pushad left -- [0] edi .. [5] edx, [6] ecx, [7] eax -- then the caller's return
    address at [8] and its stack arguments from [9]. */
 static void __cdecl on_enter(int kind, DWORD *regs)
@@ -506,12 +656,26 @@ static void __cdecl on_enter(int kind, DWORD *regs)
     regs[7] = 0;                                     /* eax: 0, straight on to D2GL */
     if (GetCurrentThreadId() != draw_thread) return;
     if (fresh) decide();
+    if (kind == K_TEXT || kind == K_TEXT_EX) hud_text(regs[8], (const wchar_t *)regs[6], (int *)&regs[5], (int *)&regs[9]);
+    BOOL followed = FALSE;                           /* moved with the world: what it draws in turn is not */
+    if (world.on && kind >= K_TEXT && (in_world || *gl_stage == 0)) {
+        /* A name in the world: D2 keeps what it is given for the end of the frame. */
+        int *x = (int *)&regs[5], *y = (int *)&regs[9];
+        /* The enemy's name at the top of the screen: D2GL knows it, and fills its bar, by this very height. */
+        if (*y == ENEMY_Y) x = NULL;
+        if (kind == K_RECT_TEXT || (*gl_stage == 0 && !hd_text())) x = NULL;
+        if (x && !depth) {
+            followed = TRUE;
+            *x = round_i((float)*x * world.z + world.tx);
+            *y = round_i((float)*y * world.z + world.ty);
+        }
+    }
     BOOL hd = hd_items_on();
     /* Pictures in the world and the automap are not looked up; item-sized ones are logged (test). */
     if (hd && IS_IMAGE(kind) && (*gl_stage == 0 || *gl_stage == 2)) hd_items_elsewhere(kind, regs, *gl_stage);
-    if ((!cur.on && !census_on && !hd) || depth == DEPTH) return;
+    if ((!cur.on && !census_on && !hd && !followed) || depth == DEPTH) return;
     /* HD pictures alone need no call of the world's or the automap's followed. */
-    if (!cur.on && !census_on && (*gl_stage == 0 || *gl_stage == 2)) return;
+    if (!cur.on && !census_on && !followed && (*gl_stage == 0 || *gl_stage == 2)) return;
     regs[7] = 1;
     struct call *parent = depth ? &calls[depth - 1] : NULL;
     struct call *c = &calls[depth++];
@@ -524,11 +688,16 @@ static void __cdecl on_enter(int kind, DWORD *regs)
     c->hd = 0;
     c->pw = c->ph = 0;
     c->font = NULL;
+    c->cut = FALSE;
     if (census_on && kind >= K_TEXT) census_text(kind, regs[8], (int)regs[5], (int)regs[9]);
-    if (cur.on) {
+    if (cur.on && !followed) {
         if (parent) {                                /* drawn for another drawing call: as that one */
+            c->cut = parent->cut;
+            if (parent->mode == M_AWAY) c->mode = M_AWAY;
             if (parent->mode == M_SCALE) {
                 c->mode = M_SCALE;
+                c->dx = parent->dx;
+                c->dy = parent->dy;
                 c->ax = parent->ax;
                 c->ay = parent->ay;
             }
@@ -735,6 +904,14 @@ static void census_frame(void)
         census_report(measured);
         screenshot();
     }
+    /* Once a session, some seconds into a style of hud.c's: what is drawn where, to find what was missed. */
+    static int hud_frames;
+    if (hud_on && hud_frames < 120 && ++hud_frames == 120) {
+        measured = ui_key();
+        ngroups = ndraws = census_dropped = 0;
+        census_on = TRUE;
+        return;
+    }
     ULONGLONG key;
     if (wanted != MODE_CENSUS || !settled_new(&key)) return;
     measured = key;
@@ -791,13 +968,17 @@ static void learn_border(DWORD caller)
              " drawn as it is from now on", who);
 }
 
+static BOOL away;                    /* batch's word on the last one: not handed on */
+
 /* A batch of vertices, boxed as given: the call they belong to, if they are to be moved. */
 static struct call *batch(float x0, float y0, float x1, float y1)
 {
     if (census_on)
         census_group_add(depth ? calls[depth - 1].kind : -1, depth ? calls[depth - 1].ret : 0, x0, y0, x1, y1);
+    away = FALSE;
     if (!cur.on || !depth || GetCurrentThreadId() != draw_thread) return NULL;
     struct call *c = &calls[depth - 1];
+    away = c->mode == M_AWAY;
     if (c->box == BOX_STRIP) {
         grow(&frame_strip, x0, y0, x1, y1);
         return NULL;
@@ -810,8 +991,16 @@ static struct call *batch(float x0, float y0, float x1, float y1)
         c->mode = M_UNDO;
         c->box = BOX_NONE;
     }
-    if (c->mode == M_UNDO) return c;
+    if (c->mode == M_UNDO || c->mode == M_AWAY) return c;
     if (c->mode != M_SCALE) return NULL;
+    if (c->cut) {                    /* boxed where it is drawn: nothing of it in the part? */
+        const struct box *t = &cur.to;
+        if (c->ax + (x1 - c->ax) * cur.s <= t->x0 || c->ax + (x0 - c->ax) * cur.s >= t->x1
+            || c->ay + (y1 - c->ay) * cur.s <= t->y0 || c->ay + (y0 - c->ay) * cur.s >= t->y1) {
+            away = TRUE;
+            return c;
+        }
+    }
     if (c->box == BOX_PANEL && depth == 1)
         grow(&frame_box[c->side], c->ax + (x0 - c->ax) * cur.s, c->ay + (y0 - c->ay) * cur.s,
              c->ax + (x1 - c->ax) * cur.s, c->ay + (y1 - c->ay) * cur.s);
@@ -830,12 +1019,43 @@ static __inline void move_xy(const struct call *c, BYTE *v)
     }
 }
 
+/* A picture's four corners, moved, cut to the box the shown part of the panel takes: a corner is
+   brought in to the edge and its place on the texture with it. D2 draws pictures upright, so each
+   corner has one of two xs and one of two ys. */
+static void cut_to_part(BYTE **v, DWORD count)
+{
+    const struct box *t = &cur.to;
+    const float lo[2] = { t->x0, t->y0 }, hi[2] = { t->x1, t->y1 };
+    for (int axis = 0; axis < 2; axis++) {
+        float a = 1e9f, b = -1e9f, ta = 0.0f, tb = 0.0f;
+        for (DWORD i = 0; i < count; i++) {
+            const float *f = (const float *)v[i];
+            if (f[axis] < a) { a = f[axis]; ta = f[4 + axis]; }
+            if (f[axis] > b) { b = f[axis]; tb = f[4 + axis]; }
+        }
+        if (b <= a || (a >= lo[axis] && b <= hi[axis])) continue;
+        for (DWORD i = 0; i < count; i++) {
+            float *f = (float *)v[i];
+            float to = f[axis] < lo[axis] ? lo[axis] : f[axis] > hi[axis] ? hi[axis] : f[axis];
+            if (to == f[axis]) continue;
+            f[4 + axis] = ta + (tb - ta) * (to - a) / (b - a);
+            f[axis] = to;
+        }
+    }
+}
+
 static __inline void box_of(const float *xy, float *b)
 {
     if (xy[0] < b[0]) b[0] = xy[0];
     if (xy[1] < b[1]) b[1] = xy[1];
     if (xy[0] > b[2]) b[2] = xy[0];
     if (xy[1] > b[3]) b[3] = xy[1];
+}
+
+/* A batch of the world's, on the thread that draws. */
+static __inline BOOL of_world(void)
+{
+    return world.on && *gl_stage == 0 && GetCurrentThreadId() == draw_thread;
 }
 
 static __inline BOOL watching(void) { return cur.on || census_on || hd_items_on(); }
@@ -873,10 +1093,21 @@ static BOOL hd_batch(const struct call *moved, const float *b, DWORD argb)
 
 static void __stdcall our_draw_array(DWORD mode, DWORD count, void **pointers)
 {
+    if (of_world() && count && count <= MAX_VERTS) {
+        for (DWORD i = 0; i < count; i++) {
+            BYTE *copy = copies + i * 32;
+            memcpy(copy, pointers[i], VERTEX_READ);
+            nearer((float *)copy);
+            copy_pointers[i] = copy;
+        }
+        real_draw_array(mode, count, copy_pointers);
+        return;
+    }
     if (watching() && count && count <= MAX_VERTS) {
         float b[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
         for (DWORD i = 0; i < count; i++) box_of((const float *)pointers[i], b);
         const struct call *c = batch(b[0], b[1], b[2], b[3]);
+        if (away) return;
         if (hd_batch(c, b, ((const DWORD *)pointers[0])[2])) return;
         if (c) {
             for (DWORD i = 0; i < count; i++) {
@@ -885,6 +1116,7 @@ static void __stdcall our_draw_array(DWORD mode, DWORD count, void **pointers)
                 move_xy(c, copy);
                 copy_pointers[i] = copy;
             }
+            if (c->cut) cut_to_part((BYTE **)copy_pointers, count);
             pointers = copy_pointers;
         }
     }
@@ -893,14 +1125,25 @@ static void __stdcall our_draw_array(DWORD mode, DWORD count, void **pointers)
 
 static void __stdcall our_draw_contiguous(DWORD mode, DWORD count, void *vertices, DWORD stride)
 {
+    if (of_world() && count && count <= MAX_VERTS && stride >= VERTEX_READ && stride <= 64) {
+        memcpy(copies, vertices, count * stride);
+        for (DWORD i = 0; i < count; i++) nearer((float *)(copies + i * stride));
+        real_draw_contiguous(mode, count, copies, stride);
+        return;
+    }
     if (watching() && count && count <= MAX_VERTS && stride >= VERTEX_READ && stride <= 64) {
         float b[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
         for (DWORD i = 0; i < count; i++) box_of((const float *)((BYTE *)vertices + i * stride), b);
         const struct call *c = batch(b[0], b[1], b[2], b[3]);
+        if (away) return;
         if (hd_batch(c, b, *(const DWORD *)((const BYTE *)vertices + 8))) return;
         if (c) {
             memcpy(copies, vertices, count * stride);
-            for (DWORD i = 0; i < count; i++) move_xy(c, copies + i * stride);
+            for (DWORD i = 0; i < count; i++) {
+                move_xy(c, copies + i * stride);
+                copy_pointers[i] = copies + i * stride;
+            }
+            if (c->cut) cut_to_part((BYTE **)copy_pointers, count);
             vertices = copies;
         }
     }
@@ -909,11 +1152,20 @@ static void __stdcall our_draw_contiguous(DWORD mode, DWORD count, void *vertice
 
 static void __stdcall our_draw_line(const void *a, const void *b)
 {
+    if (of_world()) {
+        memcpy(copies, a, VERTEX_READ);
+        memcpy(copies + 32, b, VERTEX_READ);
+        nearer((float *)copies);
+        nearer((float *)(copies + 32));
+        real_draw_line(copies, copies + 32);
+        return;
+    }
     if (watching()) {
         float bb[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
         box_of(a, bb);
         box_of(b, bb);
         const struct call *c = batch(bb[0], bb[1], bb[2], bb[3]);
+        if (away) return;
         if (hd_batch(c, bb, ((const DWORD *)a)[2])) return;
         if (c) {
             memcpy(copies, a, VERTEX_READ);
@@ -929,9 +1181,16 @@ static void __stdcall our_draw_line(const void *a, const void *b)
 
 static void __stdcall our_draw_point(const void *p)
 {
+    if (of_world()) {
+        memcpy(copies, p, VERTEX_READ);
+        nearer((float *)copies);
+        real_draw_point(copies);
+        return;
+    }
     if (watching()) {
         const float *xy = p;
         const struct call *c = batch(xy[0], xy[1], xy[0], xy[1]);
+        if (away) return;
         const float pb[4] = { xy[0], xy[1], xy[0], xy[1] };
         if (hd_batch(c, pb, ((const DWORD *)p)[2])) return;
         if (c) {
@@ -953,12 +1212,13 @@ static void __stdcall our_draw_point(const void *p)
  * panel. This DLL's item menu and deposit button are drawn from in there too; they go by their
  * own place. */
 
-enum { WRAP_BAR, WRAP_CURSOR, WRAP_KINDS };
+enum { WRAP_BAR, WRAP_CURSOR, WRAP_WORLD, WRAP_KINDS };
 
 static void __cdecl wrap_enter(int kind)
 {
     if (GetCurrentThreadId() != draw_thread) return;
     if (kind == WRAP_BAR) in_bar++;
+    else if (kind == WRAP_WORLD) in_world++;
     else in_cursor++;
 }
 
@@ -966,6 +1226,7 @@ static void __cdecl wrap_leave(int kind)
 {
     if (GetCurrentThreadId() != draw_thread) return;
     if (kind == WRAP_BAR) { if (in_bar) in_bar--; }
+    else if (kind == WRAP_WORLD) { if (in_world) in_world--; }
     else if (in_cursor) in_cursor--;
 }
 
@@ -1003,6 +1264,39 @@ static BOOL point_call(BYTE *site, BYTE *to)
     put_rel32(site + 1, to);
     VirtualProtect(site + 1, 4, was, &was);
     FlushInstructionCache(GetCurrentProcess(), site, 5);
+    return TRUE;
+}
+
+/* D2Client's two calls that draw a name at a thing's place in the world: the one the mouse or the pad
+   is on, and another player's. */
+static const struct { DWORD site, to; } name_calls[] = { { 0xC3A57, 0xC0D30 }, { 0xC3A64, 0xC1340 } };
+#define NAME_CALLS 2
+
+static BOOL world_install(void)
+{
+    static DWORD slots[NAME_CALLS];
+    BYTE *client = (BYTE *)d2.d2client;
+    for (int i = 0; i < NAME_CALLS; i++) if (client[name_calls[i].site] != 0xE8) return FALSE;
+    BYTE *t = VirtualAlloc(NULL, WRAP_SIZE * NAME_CALLS, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!t) return FALSE;
+    for (int i = 0; i < NAME_CALLS; i++, t += WRAP_SIZE) {
+        BYTE *site = client + name_calls[i].site, *target = site + 5 + *(INT32 *)(site + 1);
+        if (target != client + name_calls[i].to)
+            log_line("ui zoom: D2Client's names at +0x%lX are drawn by another (%p), followed all the same",
+                     (unsigned long)name_calls[i].site, (void *)target);
+        make_wrap(t, WRAP_WORLD, target, &slots[i]);
+        if (!point_call(site, t)) return FALSE;
+    }
+    return TRUE;
+}
+
+/* For text_size.c's labels: how far a thing drawn at x,y goes with the world. FALSE: it is where it was. */
+BOOL ui_zoom_world_shift(int x, int y, int *dx, int *dy)
+{
+    *dx = *dy = 0;
+    if (!world.on || GetCurrentThreadId() != draw_thread) return FALSE;
+    *dx = round_i((float)x * world.z + world.tx) - x;
+    *dy = round_i((float)y * world.z + world.ty) - y;
     return TRUE;
 }
 
@@ -1135,14 +1429,15 @@ static void __cdecl dialog_leave(void)
     in_dialog = FALSE;
 }
 
-/* For text_size.c, on the drawing thread: what is drawn until the end is made s times larger about a
-   point. FALSE, and nothing to end, when it cannot be. */
+/* For text_size.c and item_menu.c, on the drawing thread: what is drawn until the end is made s times
+   larger about a point of the screen, whatever is done to the panels. FALSE, and nothing to end, when it cannot be. */
 BOOL ui_zoom_stretch_begin(float s, float x, float y)
 {
     if (state != ON || !entries_ready || in_dialog || GetCurrentThreadId() != draw_thread) return FALSE;
     if (fresh) decide();
     outside = cur;
     cur.on = TRUE;
+    cur.part = FALSE;
     cur.s = s;
     cur.cx = x;
     cur.cy = y;
@@ -1151,6 +1446,13 @@ BOOL ui_zoom_stretch_begin(float s, float x, float y)
     cur.open = 0;
     in_dialog = TRUE;
     return TRUE;
+}
+
+/* The same for hud.c, as "this point goes there". */
+BOOL ui_zoom_stretch_box(float s, float from_x, float from_y, float to_x, float to_y)
+{
+    if (fabsf(s - 1.0f) < 0.001f) s = 1.001f;        /* the point that stays has to be somewhere */
+    return ui_zoom_stretch_begin(s, (to_x - from_x * s) / (1.0f - s), (to_y - from_y * s) / (1.0f - s));
 }
 
 void ui_zoom_stretch_end(void) { dialog_leave(); }
@@ -1286,22 +1588,20 @@ void ui_zoom_set_wanted(int mode, int scale, BOOL shots)
     InterlockedExchange(&wanted, mode);
 }
 
-/* From item_menu.c's drawing: everything it draws goes by one anchor, the item's. */
-void ui_zoom_group(BOOL on, int x, int y)
-{
-    group_on = on;
-    group_x = x;
-    group_y = y;
-}
-
+void ui_zoom_strip(BOOL on) { in_strip = on; }
 
 /* From bootstrap's loop until it returns TRUE. Nothing is touched until aspect.cfg asks for it. */
 BOOL ui_zoom_install(void)
 {
     if (state != WAITING) return TRUE;
-    if (!wanted && !hd_items_wanted() && text_size_get(DIALOG_KIND) == 100 && text_size_get(0) == 100) return FALSE;
+    if (!wanted && !hd_items_wanted() && text_size_get(DIALOG_KIND) == 100 && text_size_get(0) == 100
+        && !inventory_tabs_get() && !hud_style_get() && world_zoom_get() == 100) return FALSE;
     HMODULE glide_user = GetModuleHandleA("D2Glide.dll"), gl = GetModuleHandleA("glide3x.dll");
     if (!glide_user || !gl || !d2.d2client) return FALSE;
+    /* D2GL puts its detours in with its first frame, which is a while off when the game starts behind
+       another window. */
+    const BYTE *image = (const BYTE *)GetProcAddress(GetModuleHandleA("D2Gfx.dll"), MAKEINTRESOURCEA(10041));
+    if (image && image[0] != 0xE9 && !frame_serial) return FALSE;
     BYTE *client = (BYTE *)d2.d2client;
     gl_base = (BYTE *)gl;
     gl_end = gl_base + ((IMAGE_NT_HEADERS *)(gl_base + ((IMAGE_DOS_HEADER *)gl_base)->e_lfanew))->OptionalHeader.SizeOfImage;
@@ -1411,6 +1711,8 @@ BOOL ui_zoom_install(void)
 
     state = ON;
     dialogs_ready = entries_ready && dialogs_install(gl);
+    world_ready = entries_ready && world_install();
+    log_line("ui zoom: the world %s", world_ready ? "can be drawn nearer" : "stays as far as it is: D2Client is not as read");
     log_line("ui zoom: an NPC's windows %s", dialogs_ready ? "can be drawn larger" : "are not as read -- they keep their size");
     if (hd_items_wanted() && entries_ready) hd_items_install(gl, glide_user);
     log_line("ui zoom: on -- %d of %d D2Gfx/D2Win drawing functions followed, control bar kept, cursor at %d of %d"
@@ -1432,7 +1734,19 @@ static void decide(void)
     fresh = FALSE;
     struct frame f;
     memset(&f, 0, sizeof f);
-    if (state == ON && wanted == MODE_STRETCH && entries_ready && gl_mouse && d2.d2client
+    float from[4], to[4];
+    if (state == ON && entries_ready && gl_mouse && d2.d2client && pad_cursor_in_place() && inv_tabs_view(from, to)) {
+        repoint_mouse();
+        f.on = f.part = TRUE;
+        f.from = (struct box){ from[0], from[1], from[2], from[3] };
+        f.to = (struct box){ to[0], to[1], to[2], to[3] };
+        f.s = (to[2] - to[0]) / (from[2] - from[0]);
+        f.cx = (to[0] - from[0] * f.s) / (1.0f - f.s);      /* the point that stays where it is */
+        f.cy = (to[1] - from[1] * f.s) / (1.0f - f.s);
+        f.w = *D2CLIENT_VAR(int, D2C_SCREEN_W);
+        f.h = *D2CLIENT_VAR(int, D2C_SCREEN_H);
+        f.open = OPEN_RIGHT;
+    } else if (state == ON && wanted == MODE_STRETCH && entries_ready && gl_mouse && d2.d2client
         && *D2CLIENT_VAR(void *, D2C_PLAYER)) {
         int open = *D2CLIENT_VAR(int, D2C_PANELS_OPEN) & (OPEN_LEFT | OPEN_RIGHT);
         repoint_mouse();
@@ -1465,9 +1779,12 @@ static void decide(void)
             }
         }
     }
+    if (world.on && gl_mouse && pad_cursor_in_place()) repoint_mouse();
     cur = f;
     cursor_stretched = FALSE;
-    if (cur.on) {
+    if (cur.part) {
+        cursor_stretched = in_box(&cur.from, *D2CLIENT_VAR(int, D2C_MOUSE_X), *D2CLIENT_VAR(int, D2C_MOUSE_Y));
+    } else if (cur.on) {
         int x = *D2CLIENT_VAR(int, D2C_MOUSE_X), y = *D2CLIENT_VAR(int, D2C_MOUSE_Y);
         cursor_stretched = stretch_point(&x, &y);
     }
@@ -1490,6 +1807,9 @@ void ui_zoom_frame(void)
         depth = 0;
     }
     census_frame();
+    inv_tabs_frame();
+    hud_frame();
+    world_frame();
     shown = cur;
     shown_dialog = frame_dialog;
     frame_dialog.on = FALSE;

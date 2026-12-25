@@ -8,10 +8,18 @@ A line in the game's Options menu, after PD2 Options, for this project's own set
   - DROPS: names of items on the ground, 50% to 300% in tens
   - TOOLTIPS: the same for tooltips
   - DIALOGS: the windows an NPC opens, whole ([ui-zoom.md](ui-zoom.md), Dialogs)
+  - ENEMY INFO: what is written under an enemy's name at the top, its kind and immunities ([text-size.md](text-size.md))
 - Options > ADDON OPTIONS > TOOLTIP SETTINGS
   - SPLIT TOOLTIPS: an item's tooltip in two columns ([tooltip.md](tooltip.md))
 - Options > ADDON OPTIONS > MAP SETTINGS
   - SHADE: a dark background under the corner map ([map-shade.md](map-shade.md))
+- Options > ADDON OPTIONS > INVENTORY SETTINGS ([inventory-tabs.md](inventory-tabs.md))
+  - TWO TABS: the pad's Inventory tab as two larger ones
+  - BUTTON HINTS: PD2's list of the pad's buttons beside the panels
+- Options > ADDON OPTIONS > HUD SETTINGS ([hud.md](hud.md))
+  - STYLE: the bottom of the screen, CLASSIC or MOBILE
+- Options > ADDON OPTIONS > WORLD SETTINGS ([world-zoom.md](world-zoom.md))
+  - ZOOM: how close the world is, 100% to 150% in fives
 
 100% is D2GL's own size (`hd_text_scale`). A change is in force at once and is written to `text-size.cfg` within a
 second. See [text-size.md](text-size.md).

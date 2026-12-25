@@ -54,8 +54,18 @@ int text_size_get(int kind);
 void text_size_set(int kind, int percent);
 BOOL text_columns_get(void);
 void text_columns_set(BOOL on);
+int hud_style_get(void);
+void hud_style_set(int i);
+int hud_styles(void);
+const wchar_t *hud_style_name(int i);
+int inventory_tabs_get(void);
+void inventory_tabs_set(BOOL on);
+int button_hints_get(void);
+void button_hints_set(BOOL on);
 int map_shade_get(void);
 void map_shade_set(int percent);
+int world_zoom_get(void);
+void world_zoom_set(int percent);
 
 /* --- The menus ---------------------------------------------------------------------------------- */
 
@@ -63,14 +73,20 @@ void map_shade_set(int percent);
 static d2_menu options_menu;
 static d2_menu_entry options[PD2_OPT_COUNT + 1];
 
-static d2_menu addons_menu = { 5, 45, 34, 49, 36, 0 };       /* as PD2's own small menus */
-static d2_menu_entry addons[5];
-static d2_menu fonts_menu = { 5, 45, 34, 49, 36, 0 };
-static d2_menu_entry fonts[5];
+static d2_menu addons_menu = { 8, 45, 34, 49, 36, 0 };       /* as PD2's own small menus */
+static d2_menu_entry addons[8];
+static d2_menu fonts_menu = { 6, 45, 34, 49, 36, 0 };
+static d2_menu_entry fonts[6];
 static d2_menu tooltips_menu = { 3, 45, 34, 49, 36, 0 };
 static d2_menu_entry tooltips[3];
 static d2_menu map_menu = { 3, 45, 34, 49, 36, 0 };
 static d2_menu_entry corner[3];
+static d2_menu world_menu = { 3, 45, 34, 49, 36, 0 };
+static d2_menu_entry world[3];
+static d2_menu bag_menu = { 4, 45, 34, 49, 36, 0 };
+static d2_menu_entry bag[4];
+static d2_menu hud_menu = { 3, 45, 34, 49, 36, 0 };
+static d2_menu_entry hud[3];
 
 /* What a slider sets, in per cent. The sizes are of D2GL's own. */
 #define SLIDER_SIZE(kind) \
@@ -79,10 +95,13 @@ static d2_menu_entry corner[3];
 SLIDER_SIZE(0)
 SLIDER_SIZE(1)
 SLIDER_SIZE(2)
+SLIDER_SIZE(3)
 struct slider { int first, step, steps; int (*get)(void); void (*set)(int percent); };
 static const struct slider drops_size = { 50, 10, 26, get_size_0, set_size_0 };
 static const struct slider tooltips_size = { 50, 10, 26, get_size_1, set_size_1 };
 static const struct slider dialogs_size = { 50, 10, 26, get_size_2, set_size_2 };
+static const struct slider enemy_size = { 50, 10, 26, get_size_3, set_size_3 };
+static const struct slider world_zoom = { 100, 5, 11, world_zoom_get, world_zoom_set };
 static const struct slider map_shade = { 0, 5, 21, map_shade_get, map_shade_set };
 
 static struct line {
@@ -96,18 +115,32 @@ static struct line {
     { &addons[1], L"FONT SETTINGS", 2, NULL },
     { &addons[2], L"TOOLTIP SETTINGS", 2, NULL },
     { &addons[3], L"MAP SETTINGS", 2, NULL },
-    { &addons[4], L"PREVIOUS MENU", 2, NULL },
+    { &addons[4], L"INVENTORY SETTINGS", 2, NULL },
+    { &addons[5], L"HUD SETTINGS", 2, NULL },
+    { &addons[6], L"WORLD SETTINGS", 2, NULL },
+    { &addons[7], L"PREVIOUS MENU", 2, NULL },
     { &fonts[0], L"FONT SETTINGS", 3, NULL },
     { &fonts[1], L"DROPS", 2, &drops_size },
     { &fonts[2], L"TOOLTIPS", 2, &tooltips_size },
     { &fonts[3], L"DIALOGS", 2, &dialogs_size },
-    { &fonts[4], L"PREVIOUS MENU", 2, NULL },
+    { &fonts[4], L"ENEMY INFO", 2, &enemy_size },
+    { &fonts[5], L"PREVIOUS MENU", 2, NULL },
     { &tooltips[0], L"TOOLTIP SETTINGS", 3, NULL },
     { &tooltips[1], L"SPLIT TOOLTIPS", 2, NULL },
     { &tooltips[2], L"PREVIOUS MENU", 2, NULL },
     { &corner[0], L"MAP SETTINGS", 3, NULL },
     { &corner[1], L"SHADE", 2, &map_shade },
     { &corner[2], L"PREVIOUS MENU", 2, NULL },
+    { &world[0], L"WORLD SETTINGS", 3, NULL },
+    { &world[1], L"ZOOM", 2, &world_zoom },
+    { &world[2], L"PREVIOUS MENU", 2, NULL },
+    { &bag[0], L"INVENTORY SETTINGS", 3, NULL },
+    { &bag[1], L"TWO TABS", 2, NULL },
+    { &bag[2], L"BUTTON HINTS", 2, NULL },
+    { &bag[3], L"PREVIOUS MENU", 2, NULL },
+    { &hud[0], L"HUD SETTINGS", 3, NULL },
+    { &hud[1], L"STYLE", 2, NULL },
+    { &hud[2], L"PREVIOUS MENU", 2, NULL },
 };
 
 static void open_menu(d2_menu *menu, d2_menu_entry *entries)
@@ -164,6 +197,22 @@ static BOOL __fastcall open_map(d2_menu_entry *entry, void *msg)
     return TRUE;
 }
 
+static BOOL __fastcall open_world(d2_menu_entry *entry, void *msg)
+{
+    (void)entry; (void)msg;
+    open_menu(&world_menu, world);
+    return TRUE;
+}
+
+static BOOL __fastcall open_bag(d2_menu_entry *entry, void *msg)
+{
+    (void)entry; (void)msg;
+    bag[1].current_value = inventory_tabs_get() ? 1 : 0;
+    bag[2].current_value = button_hints_get() ? 1 : 0;
+    open_menu(&bag_menu, bag);
+    return TRUE;
+}
+
 /* D2Client calls this when the slider has moved, on every step of a drag. */
 static BOOL __fastcall slider_moved(d2_menu_entry *entry, void *msg)
 {
@@ -181,6 +230,29 @@ static BOOL __fastcall columns_switched(d2_menu_entry *entry, void *msg)
     return TRUE;
 }
 
+static BOOL __fastcall open_hud(d2_menu_entry *entry, void *msg)
+{
+    (void)entry; (void)msg;
+    hud[1].current_value = (DWORD)hud_style_get();
+    open_menu(&hud_menu, hud);
+    return TRUE;
+}
+
+static BOOL __fastcall hud_switched(d2_menu_entry *entry, void *msg)
+{
+    (void)msg;
+    hud_style_set((int)entry->current_value);
+    return TRUE;
+}
+
+static BOOL __fastcall bag_switched(d2_menu_entry *entry, void *msg)
+{
+    (void)msg;
+    if (entry == &bag[1]) inventory_tabs_set(entry->current_value != 0);
+    else button_hints_set(entry->current_value != 0);
+    return TRUE;
+}
+
 static void make(d2_menu_entry *entry, int type, press_fn press)
 {
     memset(entry, 0, sizeof *entry);
@@ -188,7 +260,7 @@ static void make(d2_menu_entry *entry, int type, press_fn press)
     entry->on_press = press;
     for (int i = 0; type == SLIDER && i < COUNT(lines); i++)
         if (lines[i].entry == entry) entry->max_value = (DWORD)lines[i].slider->steps;
-    if (type == SWITCH) entry->max_value = 2;
+    if (type == SWITCH) entry->max_value = entry == &hud[1] ? (DWORD)hud_styles() : 2;
 }
 
 /* --- Drawing ------------------------------------------------------------------------------------ */
@@ -200,7 +272,7 @@ static const struct line *line_at(int y)
     const d2_menu *menu = *D2CLIENT_VAR(d2_menu *, OFF_D2CLIENT_MENU);
     const d2_menu_entry *entries = *D2CLIENT_VAR(d2_menu_entry *, OFF_D2CLIENT_MENUENTRIES);
     if (!menu || (entries != options && entries != addons && entries != fonts && entries != tooltips
-                  && entries != corner)) return NULL;
+                  && entries != corner && entries != bag && entries != hud && entries != world)) return NULL;
     for (int i = 0; i < COUNT(lines); i++) {
         const d2_menu_entry *e = lines[i].entry;
         if (e >= entries && e < entries + menu->entry_count && (int)(e->y_offset + menu->text_height) == y)
@@ -244,7 +316,8 @@ static void __fastcall draw_state(void *picture, int x, int y, DWORD align, DWOR
 {
     const struct line *l = line_at(y);
     if (!l) { real_draw_state(picture, x, y, align, look, last); return; }
-    const wchar_t *state = l->entry->current_value ? L"ON" : L"OFF";
+    const wchar_t *state = l->entry == &hud[1] ? hud_style_name((int)l->entry->current_value)
+                           : l->entry->current_value ? L"ON" : L"OFF";
     DWORD font = set_font(l->font);
     draw_text(state, x - (int)text_width(state), y, 0, 0);
     set_font(font);
@@ -311,18 +384,32 @@ void addon_menu_install(void)
     make(&addons[1], LINE, open_fonts);
     make(&addons[2], LINE, open_tooltips);
     make(&addons[3], LINE, open_map);
-    make(&addons[4], LINE, open_options);
+    make(&addons[4], LINE, open_bag);
+    make(&addons[5], LINE, open_hud);
+    make(&addons[6], LINE, open_world);
+    make(&addons[7], LINE, open_options);
+    make(&world[0], TITLE, NULL);
+    make(&world[1], SLIDER, slider_moved);
+    make(&world[2], LINE, open_addons);
     make(&fonts[0], TITLE, NULL);
     make(&fonts[1], SLIDER, slider_moved);
     make(&fonts[2], SLIDER, slider_moved);
     make(&fonts[3], SLIDER, slider_moved);
-    make(&fonts[4], LINE, open_addons);
+    make(&fonts[4], SLIDER, slider_moved);
+    make(&fonts[5], LINE, open_addons);
     make(&tooltips[0], TITLE, NULL);
     make(&tooltips[1], SWITCH, columns_switched);
     make(&tooltips[2], LINE, open_addons);
     make(&corner[0], TITLE, NULL);
     make(&corner[1], SLIDER, slider_moved);
     make(&corner[2], LINE, open_addons);
+    make(&bag[0], TITLE, NULL);
+    make(&bag[1], SWITCH, bag_switched);
+    make(&bag[2], SWITCH, bag_switched);
+    make(&bag[3], LINE, open_addons);
+    make(&hud[0], TITLE, NULL);
+    make(&hud[1], SWITCH, hud_switched);
+    make(&hud[2], LINE, open_addons);
 
     /* The drawing first: with it alone in place nothing looks different. */
     ok = text_point_call(client + D2C_DRAW_CENTRED, (void *)draw_centred)

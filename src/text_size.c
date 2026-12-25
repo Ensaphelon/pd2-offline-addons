@@ -51,7 +51,7 @@
 #define MIN_PERCENT  50
 #define MAX_PERCENT  300
 
-enum { GROUND, TOOLTIP, DIALOG, SIZES };
+enum { GROUND, TOOLTIP, DIALOG, ENEMY, SIZES };
 static struct {
     const char *key;                 /* in text-size.cfg */
     BYTE font;                       /* D2GL's id for it; 0: ui_zoom.c's, not a font's */
@@ -62,6 +62,7 @@ static struct {
     { "ground_items", 16, 100, 1.0f, 0 },
     { "tooltips", 14, 100, 1.0f, 0 },
     { "dialogs", 0, 100, 1.0f, 0 },
+    { "enemy_info", 0, 100, 1.0f, 0 },           /* follow_enemy's */
 };
 
 static enum { WAITING, ON, OFF } state = WAITING;
@@ -169,10 +170,20 @@ static DWORD __fastcall label_measure(const wchar_t *text, int *width, int *heig
     return result;
 }
 
+/* ui_zoom.c: how far a thing drawn at this point goes with the world when that is drawn nearer. */
+BOOL ui_zoom_world_shift(int x, int y, int *dx, int *dy);
+
 /* D2GL starts the text 5 right of x, and centres it on a height of 18 a line and 2 that ends at y. */
 static DWORD __fastcall label_draw(const wchar_t *text, int x, int y, DWORD rect, DWORD transparency, DWORD colour)
 {
     float s = sizes[GROUND].now;
+    int width, height, dx, dy;
+    if (text && real_measure && ui_zoom_world_shift(x, y, &dx, &dy)) {     /* by the middle of its lower edge, as the button beside it */
+        label_measure(text, &width, &height);
+        ui_zoom_world_shift(x + (width + 8) / 2, y, &dx, &dy);
+        x += dx;
+        y += dy;
+    }
     if (s != 1.0f && *gl_active && text) {
         x += round_i(5.0f * (s - 1.0f));
         y -= round_i((float)(lines_of(text) * 18 + 2) / 2.0f * (s - 1.0f));
@@ -183,17 +194,63 @@ static DWORD __fastcall label_draw(const wchar_t *text, int x, int y, DWORD rect
 /* The button beside a label, larger about the middle of the label's left edge, where it touches it. */
 typedef void (__fastcall *button_fn)(int button, const int *label);
 static button_fn real_button;
-BOOL ui_zoom_stretch_begin(float s, float x, float y);   /* ui_zoom.c: what is drawn until the end is stretched */
+BOOL ui_zoom_stretch_box(float s, float from_x, float from_y, float to_x, float to_y);   /* ui_zoom.c: what is drawn until the end is stretched */
 void ui_zoom_stretch_end(void);
 
 static void __fastcall label_button(int button, const int *label)
 {
-    float s = sizes[GROUND].now;
-    BOOL larger = s != 1.0f && *gl_active && label
-                  && ui_zoom_stretch_begin(s, (float)label[0], (float)label[1] + (float)((label[3] - label[1]) / 2));
+    float s = *gl_active ? sizes[GROUND].now : 1.0f;
+    int dx = 0, dy = 0;
+    if (label) ui_zoom_world_shift((label[0] + label[2]) / 2, label[3], &dx, &dy);
+    BOOL larger = FALSE;
+    if (label && (s != 1.0f || dx || dy)) {
+        float x = (float)label[0], y = (float)label[1] + (float)((label[3] - label[1]) / 2);
+        larger = ui_zoom_stretch_box(s, x, y, x + (float)dx, y + (float)dy);
+    }
     real_button(button, label);
     if (larger) ui_zoom_stretch_end();
 }
+
+/* --- What is written under an enemy's name -------------------------------------------------------
+ * Its kind and what it is immune to: D2Client draws them at the top of the screen in font 6, from two
+ * calls, and measures them in the same font. Others use that font too, so it is made larger for
+ * those two calls alone; the font in force before them gives the height of the first line. */
+
+#define FONT_ENEMY 6
+static const struct { DWORD site, to; } enemy_calls[2] = { { 0xC3D96, 0xC1A20 }, { 0xC3DA0, 0xC19B0 } };
+static void (__cdecl *real_enemy[2])(void);
+
+static void multiply_font(BYTE *font, float by)
+{
+    float drawn = *(float *)(font + FONT_DRAWN) * by;
+    *(float *)(font + FONT_DRAWN) = drawn;
+    *(float *)(font + FONT_SMOOTHNESS) = drawn;
+    *(float *)(font + FONT_SCALE) = drawn / 32.0f;
+}
+
+static void draw_enemy(int i)
+{
+    LONG percent = sizes[ENEMY].percent;
+    BYTE *hd = percent != 100 && *gl_active ? text_hd_text() : NULL;
+    BYTE *font[2] = { NULL, NULL };
+    float was[2] = { 0.0f, 0.0f };
+    if (hd) {
+        font[0] = text_find_font(FONT_ENEMY);
+        font[1] = text_find_font((BYTE)*(DWORD *)(hd + 0x10));      /* HDText: the font in force */
+        if (font[1] == font[0]) font[1] = NULL;
+    }
+    for (int k = 0; k < 2; k++) if (font[k]) {
+        was[k] = *(float *)(font[k] + FONT_DRAWN);
+        multiply_font(font[k], (float)percent / 100.0f);
+    }
+    real_enemy[i]();
+    for (int k = 0; k < 2; k++) if (font[k]) {
+        *(float *)(font[k] + FONT_DRAWN) = was[k];
+        multiply_font(font[k], 1.0f);
+    }
+}
+static void __cdecl enemy_kind(void) { draw_enemy(0); }
+static void __cdecl enemy_more(void) { draw_enemy(1); }
 
 /* --- Configuration ------------------------------------------------------------------------------ */
 
@@ -204,6 +261,13 @@ static volatile LONG columns;            /* tooltip_columns = on */
 
 BOOL text_columns_get(void) { return columns != 0; }
 
+static volatile LONG hud;                /* hud: hud.c's styles by number, their keys in the file */
+int hud_styles(void);
+const char *hud_style_key(int i);
+int hud_style_get(void) { return (int)hud; }
+static volatile LONG tabs = 1, hints;    /* inventory_tabs, button_hints: inv_tabs.c's */
+int inventory_tabs_get(void) { return tabs != 0; }
+int button_hints_get(void) { return hints != 0; }
 static volatile LONG shade;              /* map_shade, in per cent: map_shade.c's */
 
 int map_shade_get(void) { return (int)shade; }
@@ -211,6 +275,42 @@ int map_shade_get(void) { return (int)shade; }
 void map_shade_set(int percent)
 {
     InterlockedExchange(&shade, percent < 0 ? 0 : percent > 100 ? 100 : percent);
+    InterlockedIncrement(&menu_changes);
+}
+
+static volatile LONG zoom = 100;         /* world_zoom, in per cent: ui_zoom.c's */
+#define MAX_ZOOM 150
+
+int world_zoom_get(void) { return (int)zoom; }
+
+/* In fives, which ui_zoom.c counts on. */
+static LONG zoom_of(int percent)
+{
+    percent = (percent + 2) / 5 * 5;
+    return percent < 100 ? 100 : percent > MAX_ZOOM ? MAX_ZOOM : percent;
+}
+
+void world_zoom_set(int percent)
+{
+    InterlockedExchange(&zoom, zoom_of(percent));
+    InterlockedIncrement(&menu_changes);
+}
+
+void hud_style_set(int i)
+{
+    InterlockedExchange(&hud, i < 0 || i >= hud_styles() ? 0 : i);
+    InterlockedIncrement(&menu_changes);
+}
+
+void inventory_tabs_set(BOOL on)
+{
+    InterlockedExchange(&tabs, on ? 1 : 0);
+    InterlockedIncrement(&menu_changes);
+}
+
+void button_hints_set(BOOL on)
+{
+    InterlockedExchange(&hints, on ? 1 : 0);
     InterlockedIncrement(&menu_changes);
 }
 
@@ -236,11 +336,18 @@ static BOOL save(const char *path)
     fprintf(f, "# pd2-offline-addons: see docs/text-size.md. Written by Options > Addon Options;\r\n"
                "# an edit here is picked up in about a second. Each is a multiple of D2GL's own size\r\n"
                "# (hd_text_scale in d2gl.json): 1.0 leaves it alone, 0.5 to 3.0.\r\n"
-               "# map_shade is how dark the corner map's background is: 0 none, 1.0 black.\r\n");
+               "# map_shade is how dark the corner map's background is: 0 none, 1.0 black.\r\n"
+               "# inventory_tabs: the pad's Inventory tab as two larger ones (docs/inventory-tabs.md).\r\n"
+               "# button_hints: PD2's list of the pad's buttons beside the panels.\r\n"
+               "# hud: the bottom of the screen, classic or mobile (docs/hud.md).\r\n"
+               "# world_zoom: how near the world is, 1.0 to 1.5 (docs/world-zoom.md).\r\n");
     for (int k = 0; k < SIZES; k++)
         fprintf(f, "%s = %ld.%02ld\r\n", sizes[k].key, (long)sizes[k].percent / 100, (long)sizes[k].percent % 100);
     fprintf(f, "tooltip_columns = %s\r\n", columns ? "on" : "off");
+    fprintf(f, "inventory_tabs = %s\r\nbutton_hints = %s\r\n", tabs ? "on" : "off", hints ? "on" : "off");
+    fprintf(f, "hud = %s\r\n", hud_style_key((int)hud));
     fprintf(f, "map_shade = %ld.%02ld\r\n", (long)shade / 100, (long)shade % 100);
+    fprintf(f, "world_zoom = %ld.%02ld\r\n", (long)zoom / 100, (long)zoom % 100);
     return fclose(f) == 0;
 }
 
@@ -248,7 +355,7 @@ static BOOL save(const char *path)
    without a line for a kind, that kind keeps D2GL's own size. */
 void text_size_reload(void)
 {
-    LONG asked[SIZES], asked_columns = 0, asked_shade = 0;
+    LONG asked[SIZES], asked_columns = 0, asked_shade = 0, asked_tabs = 1, asked_hints = 0, asked_hud = 0, asked_zoom = 100;
     for (int k = 0; k < SIZES; k++) asked[k] = 100;
     char path[MAX_PATH];
     _snprintf(path, sizeof path, "%stext-size.cfg", log_dir());
@@ -268,9 +375,17 @@ void text_size_reload(void)
             if (line[0] == '#' || line[0] == ';') continue;
             if (sscanf(line, " %31[a-z_] = %31s", key, value) != 2) continue;
             if (!strcmp(key, "tooltip_columns")) asked_columns = !strcmp(value, "on");
+            if (!strcmp(key, "inventory_tabs")) asked_tabs = strcmp(value, "off") != 0;
+            if (!strcmp(key, "button_hints")) asked_hints = !strcmp(value, "on");
+            if (!strcmp(key, "hud"))
+                for (int i = 0; i < hud_styles(); i++) if (!strcmp(value, hud_style_key(i))) asked_hud = i;
             if (!strcmp(key, "map_shade")) {
                 double v = strtod(value, NULL);
                 asked_shade = v > 0.0 ? v < 1.0 ? (LONG)(v * 100.0 + 0.5) : 100 : 0;
+            }
+            if (!strcmp(key, "world_zoom")) {
+                double v = strtod(value, NULL);
+                asked_zoom = v > 0.0 && v < 10.0 ? zoom_of((int)(v * 100.0 + 0.5)) : 100;
             }
             for (int k = 0; k < SIZES; k++) {
                 if (strcmp(key, sizes[k].key)) continue;
@@ -286,6 +401,10 @@ void text_size_reload(void)
     for (int k = 0; k < SIZES; k++) InterlockedExchange(&sizes[k].percent, asked[k]);
     InterlockedExchange(&columns, asked_columns);
     InterlockedExchange(&shade, asked_shade);
+    InterlockedExchange(&tabs, asked_tabs);
+    InterlockedExchange(&hints, asked_hints);
+    InterlockedExchange(&hud, asked_hud);
+    InterlockedExchange(&zoom, asked_zoom);
 }
 
 /* --- Installing --------------------------------------------------------------------------------- */
@@ -337,12 +456,29 @@ static void follow_pd2(void)
              buttons ? "too" : "NOT as read, they keep their size");
 }
 
+static void follow_enemy(void)
+{
+    BYTE *client = (BYTE *)d2.d2client;
+    static void (__cdecl *const ours[2])(void) = { enemy_kind, enemy_more };
+    BOOL ok = TRUE;
+    for (int i = 0; i < 2; i++) {
+        BYTE *site = client + enemy_calls[i].site;
+        if (site[0] != 0xE8) { ok = FALSE; continue; }
+        BYTE *to = site + 5 + *(INT32 *)(site + 1);
+        if (to != client + enemy_calls[i].to)
+            log_line("text size: the call at D2Client +0x%lX goes to %p, followed all the same", enemy_calls[i].site, (void *)to);
+        real_enemy[i] = (void (__cdecl *)(void))(void *)to;
+        if (!text_point_call(site, (void *)ours[i])) ok = FALSE;
+    }
+    log_line("text size: what is written under an enemy's name %s", ok ? "followed" : "is NOT as read, it keeps its size");
+}
+
 /* From bootstrap's loop until it returns TRUE. Nothing is touched until text-size.cfg asks. */
 BOOL text_size_install(void)
 {
     if (state != WAITING) return TRUE;
-    BOOL asked = FALSE;
-    for (int k = 0; k < SIZES; k++) if (sizes[k].font && sizes[k].percent != 100) asked = TRUE;
+    BOOL asked = zoom != 100;                /* the labels go with the world */
+    for (int k = 0; k < SIZES; k++) if ((sizes[k].font || k == ENEMY) && sizes[k].percent != 100) asked = TRUE;
     HMODULE gl = GetModuleHandleA("glide3x.dll");
     if (!asked || !gl || !d2.d2client || !GetModuleHandleA("D2Win.dll")) return FALSE;
 
@@ -372,6 +508,7 @@ BOOL text_size_install(void)
         return TRUE;
     }
     follow_pd2();
+    follow_enemy();
     state = ON;
     log_line("text size: on -- D2GL's fonts found, the ground labels' layout followed");
     return TRUE;

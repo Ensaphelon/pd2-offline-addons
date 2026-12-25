@@ -77,6 +77,12 @@ void pad_trace_tick(void);
 /* The in-game picture fitted to the screen's shape (4:3 on an iPad): see aspect.c. */
 void aspect_tick(void);
 
+/* The pad's Inventory tab as two larger ones, and PD2's list of buttons hidden: see inv_tabs.c. */
+BOOL inv_tabs_install(void);
+
+/* The bottom of the screen in another style: see hud.c. */
+BOOL hud_install(void);
+
 /* Open panels drawn larger, when aspect.cfg says `panels = stretch`: see ui_zoom.c. */
 BOOL ui_zoom_install(void);
 
@@ -177,6 +183,8 @@ static DWORD WINAPI bootstrap(LPVOID module)
     BOOL text_ready = FALSE;
     BOOL tooltip_ready = FALSE;
     BOOL shade_ready = FALSE;
+    BOOL tabs_ready = FALSE;
+    BOOL hud_ready = FALSE;
 
     for (;;) {
         menu_watch();
@@ -219,6 +227,8 @@ static DWORD WINAPI bootstrap(LPVOID module)
         }
 
         aspect_tick();
+        if (!tabs_ready) tabs_ready = inv_tabs_install();
+        if (!hud_ready && zoom_ready) hud_ready = hud_install();
         dps_tick();
         vendor_tick();
         storm_io_tick();

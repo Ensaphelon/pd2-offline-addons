@@ -481,6 +481,8 @@ static BOOL help_install(void)
     return TRUE;
 }
 
+BOOL aspect_hints_done(void) { return help_state == HELP_DONE; }   /* for inv_tabs.c, which comes after */
+
 /* --- Rooms at the edges: edge_rooms.c ------------------------------------------------------- */
 
 BOOL edge_rooms_install(void);

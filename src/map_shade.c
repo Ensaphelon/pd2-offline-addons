@@ -26,7 +26,7 @@
 #define MAP_W       279              /* the cut, both edges in it */
 #define MAP_H       225
 #define RIGHT_X     281              /* left of the screen's right edge */
-#define RIGHT_Y     57
+#define D2C_MAP_CUT 0x604B5              /* mov ecx, 57: how far down it begins; hud.c makes it 0 */
 #define LEFT_Y      75               /* or 96 higher */
 
 typedef void (__cdecl *map_lines_fn)(void);
@@ -49,7 +49,7 @@ static void __stdcall our_constant(DWORD rgba)
 
 static void draw_shade(int percent)
 {
-    int w = *D2CLIENT_VAR(int, D2C_SCREEN_W), x = 0, y = RIGHT_Y, x1;
+    int w = *D2CLIENT_VAR(int, D2C_SCREEN_W), x = 0, y = *(const int *)((const BYTE *)d2.d2client + D2C_MAP_CUT + 1), x1;
     /* The lines' drawing moves the map off an open panel before it draws, so this goes by the same. */
     int panels = *D2CLIENT_VAR(int, D2C_PANELS_OPEN);
     BOOL left = panels == 1 || (panels != 2 && *D2CLIENT_VAR(int, D2C_MAP_LEFT));
