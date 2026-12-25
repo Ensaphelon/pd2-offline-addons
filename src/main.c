@@ -67,6 +67,7 @@ BOOL pad_cursor_install(void);
 /* Favourite items, shared with pd2-holy-inventory: see favorites.c. */
 BOOL favorites_install(void);
 BOOL shared_stash_install(void);
+BOOL give_install(void);
 void pad_cursor_tick(void);
 
 /* A flight recorder for the controller, on when pad-trace.cfg says so: see pad_trace.c. */
@@ -179,6 +180,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
     BOOL cursor_guarded = FALSE;
     BOOL favorites_ready = FALSE;
     BOOL stash_ready = FALSE;
+    BOOL give_ready = FALSE;
     BOOL zoom_ready = FALSE;
     BOOL text_ready = FALSE;
     BOOL tooltip_ready = FALSE;
@@ -205,6 +207,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
         if (!cursor_guarded) cursor_guarded = pad_cursor_install();
         if (!favorites_ready) favorites_ready = favorites_install();
         if (!stash_ready) stash_ready = shared_stash_install();
+        if (!give_ready) give_ready = give_install();
         if (!tooltip_ready) tooltip_ready = tooltip_install();
         if (!zoom_ready) zoom_ready = ui_zoom_install();
         if (!shade_ready) shade_ready = map_shade_install();

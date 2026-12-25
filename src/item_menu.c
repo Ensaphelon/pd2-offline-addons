@@ -825,6 +825,7 @@ void shared_stash_client_watch(void);
 void item_menu_draw(void)
 {
     shared_stash_client_tick();
+    give_client_tick();
     shared_stash_client_watch();
     if (!draw_text || !rect || !set_font) return;
     hook_window();
@@ -853,6 +854,27 @@ void item_menu_draw(void)
         BOOL stretched = place_box(w, line + 6, scale_wanted(), 18, 10, &x, &y);
         rect(x, y, x + w, y + line + 6, 0, 1);
         text_at(toast, x + 8, y + 3, GOLD, line);
+        if (stretched) ui_zoom_stretch_end();
+    }
+    const char *moved[GIVE_LINES];
+    int moves = open_now ? 0 : give_lines(moved);
+    if (moves) {
+        /* In the top right corner, over the map: they are there for a few seconds. */
+        static wchar_t wide[GIVE_LINES][GIVE_LINE];
+        int w = 0;
+        for (int i = 0; i < moves; i++) {
+            _snwprintf(wide[i], GIVE_LINE, L"%hs", moved[i]);
+            wide[i][GIVE_LINE - 1] = 0;
+            if (width_of(wide[i]) > w) w = width_of(wide[i]);
+        }
+        w += 16;
+        float scale = scale_wanted(), fit = (float)(screen_w - 2 * EDGE) / (float)w;
+        if (scale > fit) scale = fit;
+        int x = screen_w - EDGE - (int)((float)w * scale), y = EDGE;
+        BOOL stretched = ui_zoom_stretch_begin(scale, (float)x, (float)y);
+        if (!stretched) x = screen_w - EDGE - w;
+        rect(x, y, x + w, y + moves * line + 6, 0, 1);
+        for (int i = 0; i < moves; i++) text_at(wide[i], x + 8, y + 3 + i * line, i == moves - 1 ? GOLD : TAN, line);
         if (stretched) ui_zoom_stretch_end();
     }
     if (!open_now) { set_font(old_font); return; }

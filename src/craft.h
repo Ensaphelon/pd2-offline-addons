@@ -21,6 +21,9 @@
 #define CRAFT_FAVORITE_QUERY 0x20 /* not a menu line: "is the hovered item a favourite" (favorites.c) */
 #define CRAFT_STASH_DONE 0x21     /* not a menu line: the last step of a shared-stash move (shared_stash.c) */
 
+#define CRAFT_GIVE 0x22           /* not a menu line: there is an item in give.txt (give.c) */
+#define CRAFT_GIVE_WEAR 0x23      /* and it is to be put on */
+
 typedef struct {
     DWORD code;                  /* the ingredient's item code ("r10 ", "jewf", ...) */
     int have;                    /* how many there are to take: material tab and items together */
@@ -102,6 +105,16 @@ void shared_stash_begin(void *game, BYTE *player, BYTE *item, char *said, size_t
 void shared_stash_finish(void *game, BYTE *player, BYTE *item, DWORD id, char *said, size_t n);
 void shared_stash_client_tick(void);
 BOOL shared_stash_install(void);
+
+/* give.c, on the server thread; the tick on the client's, every frame. */
+void give_on_server(void *game, BYTE *player);
+void give_wear_on_server(void *game, BYTE *player, DWORD id);
+void give_client_tick(void);
+#define GIVE_LINES 6
+#define GIVE_LINE  112
+int give_lines(const char **out);     /* what moved where, for item_menu.c to draw; 0 most of the time */
+BOOL craft_remove_item(void *game, BYTE *player, BYTE *item);
+BOOL give_install(void);
 
 /* favorites.c */
 BOOL favorites_is(BYTE *item);

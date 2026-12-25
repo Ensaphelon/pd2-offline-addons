@@ -912,6 +912,16 @@ static void sell_at_vendor(void *game, BYTE *player, BYTE *item)
     else say("the vendor would not take it");
 }
 
+/* An item out of the player's hands and out of the game, as a sale away from a vendor does it; no gold. */
+BOOL craft_remove_item(void *game, BYTE *player, BYTE *item)
+{
+    if (!remove_item_fn || !owned(player, item)) return FALSE;
+    DWORD id = id_of(item);
+    call_remove_item(remove_item_fn, game, player, item);   /* item is freed from here on */
+    BYTE *left = find_unit(game, id, 4);
+    return !left || !owned(player, left);
+}
+
 static void sell_on_server(void *game, BYTE *player, BYTE *item)
 {
     char why[48], code[5];
@@ -1504,6 +1514,8 @@ static int __fastcall on_button(void *game, void *player, const BYTE *pkt, DWORD
             int action = button & 0xFF;
             BYTE *item = action == CRAFT_ACTION_SELL ? find_unit(game, id, 4) : NULL;
             if (action == 0) query_on_server(game, (BYTE *)player, id);
+            else if (action == CRAFT_GIVE) give_on_server(game, (BYTE *)player);
+            else if (action == CRAFT_GIVE_WEAR) give_wear_on_server(game, (BYTE *)player, id);
             else if (action == CRAFT_FAVORITE_QUERY) {
                 BYTE *it = find_unit(game, id, 4);
                 favorites_answer(it && data_of(it) ? it : NULL, id);
