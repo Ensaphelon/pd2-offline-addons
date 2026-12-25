@@ -138,3 +138,19 @@ The file is read in the menus, so a change takes effect on the next game. Nothin
 - The control bar with a panel open: belt, skills, the skill pop-up.
 - The controller: the cursor on inventory cells, and LB/RB.
 - The item menu and the deposit button.
+
+## Dialogs
+
+Built 2026-12-25, not yet seen in a game. `dialogs = 1.5` in `text-size.cfg` (Options > ADDON OPTIONS > FONT SETTINGS >
+DIALOGS) draws the windows an NPC opens larger, whole: the talk, trade and resurrect menus, the hire window with its
+list, and the speech that scrolls. It works with `panels = normal` too.
+
+- D2Client has one widget for these windows. It is drawn by +0xA3840 with the window in esi: x, y, width and height at
+  +0x2C. PD2 calls it by address, so a jump is put on its first bytes. The hirelings' list (+0x67FD0) is drawn from
+  inside it. The speech is drawn by +0x7BB40, called once (+0x7E9B0).
+- While one of them draws, the stretch the panels use is swapped for one about the window's middle, kept on the screen
+  and above the control bar, and no larger than fits.
+- D2 lays the windows out and tests the mouse at their own size. The mouse is turned back over the larger window.
+- D2GL's HD text is drawn with its font enlarged for that one call. D2's measuring of it is not touched: the widget
+  ends the game if a window is laid out larger than the screen less 80 by 98.
+- D2GL draws the HD border from D2's rectangle in memory, so the rectangle is moved for the calls to +0xBE4C0.

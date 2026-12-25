@@ -147,6 +147,12 @@ static BOOL find_d2gl_hd_text(HMODULE gl)
     return TRUE;
 }
 
+/* For text_size.c, which may be on without anything here. */
+const BYTE *ui_zoom_hd_text_switch(HMODULE gl)
+{
+    return gl_hd_text || find_d2gl_hd_text(gl) ? gl_hd_text : NULL;
+}
+
 static __inline BOOL hd_text(void) { return !gl_hd_text || *gl_hd_text; }
 
 /* D2GL keeps which part of the frame D2 is drawing in App.game.draw_stage, a byte: 0 the world,
@@ -226,9 +232,20 @@ static BOOL on_stretched(int x, int y)
     return in_box(&shown_box[0], x, y) || in_box(&shown_box[1], x, y);
 }
 
+/* A window of an NPC's drawn larger (see Dialogs below), of the frame being drawn and of the one on
+   screen: D2's box, and the box it takes on the screen. */
+struct dialog { BOOL on; float s, cx, cy; struct box from, to; };
+static struct dialog frame_dialog, shown_dialog;
+
 /* Game coordinates of D2's to where they are on the screen, and back. */
 static BOOL stretch_point(int *x, int *y)
 {
+    const struct dialog *d = &shown_dialog;
+    if (d->on && in_box(&d->from, *x, *y)) {
+        *x = (int)floorf(d->cx + ((float)*x + 0.5f - d->cx) * d->s);
+        *y = (int)floorf(d->cy + ((float)*y + 0.5f - d->cy) * d->s);
+        return TRUE;
+    }
     if (!shown.on) return FALSE;
     int px = (int)floorf(shown.cx + ((float)*x + 0.5f - shown.cx) * shown.s);
     int py = (int)floorf(shown.cy + ((float)*y + 0.5f - shown.cy) * shown.s);
@@ -240,6 +257,12 @@ static BOOL stretch_point(int *x, int *y)
 
 static void unstretch_point(int *x, int *y)
 {
+    const struct dialog *d = &shown_dialog;
+    if (d->on && in_box(&d->to, *x, *y)) {
+        *x = (int)floorf(d->cx + ((float)*x + 0.5f - d->cx) / d->s);
+        *y = (int)floorf(d->cy + ((float)*y + 0.5f - d->cy) / d->s);
+        return;
+    }
     if (!on_stretched(*x, *y)) return;
     *x = (int)floorf(shown.cx + ((float)*x + 0.5f - shown.cx) / shown.s);
     *y = (int)floorf(shown.cy + ((float)*y + 0.5f - shown.cy) / shown.s);
@@ -261,7 +284,7 @@ static void update_vis_mouse(void)
 /* From pad_cursor.c's window procedure, which sits under PD2's and so sees game coordinates. */
 LPARAM ui_zoom_mouse(UINT msg, LPARAM lp)
 {
-    if (!shown.on) return lp;
+    if (!shown.on && !shown_dialog.on) return lp;
     switch (msg) {
     case WM_MOUSEMOVE: case WM_MOUSEHOVER:
     case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
@@ -294,7 +317,7 @@ static const set_cursor_pos_fn set_cursor_pos_hooks[3] = { set_cursor_pos_0, set
 /* D2Client sends itself WM_MOUSEMOVE at its own cursor, so what is under it is looked at again. */
 static LRESULT WINAPI our_send_message(HWND window, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (msg == WM_MOUSEMOVE && shown.on) {
+    if (msg == WM_MOUSEMOVE && (shown.on || shown_dialog.on)) {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         if (stretch_point(&x, &y)) lp = MAKELPARAM(x, y);
     }
@@ -343,6 +366,8 @@ struct call {
     float ax, ay;               /* M_SCALE: where its vertices are scaled about */
     float dx, dy;               /* how far its position was moved */
     RECT clip;                  /* K_CLIPPED: its crop rectangle, moved with it */
+    BYTE *font;                 /* D2GL's font drawn larger for a dialog's text, and its size before */
+    float font_was;
 };
 static struct call calls[DEPTH];
 static int depth;
@@ -396,9 +421,36 @@ static int side_at(int x, int y, BOOL half)
     return (cur.open & OPEN_LEFT) && (half || (float)x >= cur.cx - ZONE_LEFT) ? 0 : -1;
 }
 
+/* What place does with an image, or with text D2 draws itself: its position moved, its vertices to be
+   scaled about it. */
+static void move_picture(struct call *c, DWORD *regs, int *px, int *py)
+{
+    int x0 = *px, y0 = *py;
+    *px = round_i(sx((float)x0));
+    *py = round_i(sy((float)y0));
+    /* D2 draws text through D2Gfx unless D2GL draws it in HD; then nothing else is drawn for it. */
+    c->mode = IS_IMAGE(c->kind) || !hd_text() ? M_SCALE : M_ARGS;
+    c->ax = (float)*px;
+    c->ay = (float)*py;
+    c->dx = (float)(*px - x0);
+    c->dy = (float)(*py - y0);
+    if (c->kind == K_CLIPPED && regs[12]) {          /* the crop rectangle moves with the image */
+        const RECT *r = (const RECT *)regs[12];
+        c->clip.left = r->left + (LONG)c->dx;
+        c->clip.right = r->right + (LONG)c->dx;
+        c->clip.top = r->top + (LONG)c->dy;
+        c->clip.bottom = r->bottom + (LONG)c->dy;
+        regs[12] = (DWORD)(UINT_PTR)&c->clip;
+    }
+}
+
+static BOOL in_dialog;
+static void place_in_dialog(struct call *c, DWORD *regs);
+
 /* A call no other drawing call made: whether it is a panel's, and if so its arguments moved. */
 static void place(struct call *c, DWORD caller, DWORD *regs)
 {
+    if (in_dialog) { place_in_dialog(c, regs); return; }
     BYTE stage = *gl_stage;
     if (in_bar || stage == 0 || stage == 2) return;
     if (caller >= overlay_from && caller < overlay_to) {
@@ -444,22 +496,7 @@ static void place(struct call *c, DWORD caller, DWORD *regs)
         c->mode = M_ARGS;
         return;
     }
-    *px = round_i(sx((float)x0));
-    *py = round_i(sy((float)y0));
-    /* D2 draws text through D2Gfx unless D2GL draws it in HD; then nothing else is drawn for it. */
-    c->mode = IS_IMAGE(c->kind) || !hd_text() ? M_SCALE : M_ARGS;
-    c->ax = (float)*px;
-    c->ay = (float)*py;
-    c->dx = (float)(*px - x0);
-    c->dy = (float)(*py - y0);
-    if (c->kind == K_CLIPPED && regs[12]) {          /* the crop rectangle moves with the image */
-        const RECT *r = (const RECT *)regs[12];
-        c->clip.left = r->left + (LONG)c->dx;
-        c->clip.right = r->right + (LONG)c->dx;
-        c->clip.top = r->top + (LONG)c->dy;
-        c->clip.bottom = r->bottom + (LONG)c->dy;
-        regs[12] = (DWORD)(UINT_PTR)&c->clip;
-    }
+    move_picture(c, regs, px, py);
 }
 
 /* regs: what pushad left -- [0] edi .. [5] edx, [6] ecx, [7] eax -- then the caller's return
@@ -486,6 +523,7 @@ static void __cdecl on_enter(int kind, DWORD *regs)
     c->dx = c->dy = 0.0f;
     c->hd = 0;
     c->pw = c->ph = 0;
+    c->font = NULL;
     if (census_on && kind >= K_TEXT) census_text(kind, regs[8], (int)regs[5], (int)regs[9]);
     if (cur.on) {
         if (parent) {                                /* drawn for another drawing call: as that one */
@@ -506,9 +544,13 @@ static void __cdecl on_enter(int kind, DWORD *regs)
     }
 }
 
+static void set_font_drawn(BYTE *font, float size);
+
 static DWORD __cdecl on_leave(void)
 {
-    return calls[--depth].ret;
+    struct call *c = &calls[--depth];
+    if (c->font) set_font_drawn(c->font, c->font_was);
+    return c->ret;
 }
 
 static void put_rel32(BYTE *at, const void *target) { *(INT32 *)at = (INT32)((BYTE *)target - (at + 4)); }
@@ -540,6 +582,9 @@ static BYTE *gl_base, *gl_end;
 
 static BOOL in_gl(const BYTE *p) { return p >= gl_base && p < gl_end; }
 
+/* tooltip.c, which takes D2GL's place at framed text before this is installed. */
+void __fastcall tooltip_draw(const wchar_t *text, int x, int y, DWORD colour, DWORD centred);
+
 static int chain_entries(BOOL *images)
 {
     BYTE *thunks = VirtualAlloc(NULL, ENTRY_THUNK * K_KINDS, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -554,7 +599,7 @@ static int chain_entries(BOOL *images)
             continue;
         }
         BYTE *target = at + 5 + *(INT32 *)(at + 1);
-        if (!in_gl(target)) {
+        if (!in_gl(target) && target != (BYTE *)(void *)tooltip_draw) {
             log_line("ui zoom: %s #%u (%s) jumps outside D2GL (%p) -- its calls are drawn as they are",
                      entries[k].dll, entries[k].ordinal, entries[k].name, (void *)target);
             continue;
@@ -961,6 +1006,245 @@ static BOOL point_call(BYTE *site, BYTE *to)
     return TRUE;
 }
 
+/* --- Dialogs --------------------------------------------------------------------------------------
+ * The windows an NPC opens, drawn larger by text_size.c's `dialogs`: D2Client's one widget for them
+ * (draw +0xA3840, esi: the window; the talk, trade, hire and resurrect menus, and the hirelings'
+ * list inside the hire window), and the speech that scrolls (+0x7BB40). While one of them draws,
+ * `cur` is a stretch of its own, about its middle and kept on the screen, and every drawing call is
+ * moved by it. D2 lays them out and hits the mouse against them at their own size; the mouse is
+ * turned back as over a panel. D2GL's HD text is drawn with its font made larger for the one call,
+ * so D2's measures of it stay as they were. D2GL draws a window's HD border from D2's rectangle in
+ * memory, so that is moved for the call that draws the border. */
+
+#define D2C_MENU_DRAW     0xA3840    /* sub esp, 0x68; push ebp; xor ebp, ebp */
+#define MENU_X            0x2C       /* and y, width, height */
+#define D2C_SPEECH_CALL   0x7E9B0
+#define D2C_SPEECH_DRAW   0x7BB40
+#define D2C_SPEECH_X      0x11EC38
+#define D2C_SPEECH_Y      0xE1384
+#define SPEECH_W          0x146
+#define SPEECH_H          0x7A
+#define SPEECH_ABOVE      5
+#define D2C_BORDER_DRAW   0xBE4C0    /* eax: the rectangle */
+static const DWORD border_sites[] = { 0xA38E3, 0x68010, 0x7BC53 };   /* the widget's, the list's, the speech's */
+#define BORDER_SITES (int)(sizeof border_sites / sizeof border_sites[0])
+
+#define DIALOG_EDGE       5
+#define DIALOG_BELOW      64         /* the control bar's middle */
+#define DIALOG_KIND       2          /* text_size.c's */
+#define FONT_BASE         0x2C       /* D2GL's Font, as in text_size.c */
+#define FONT_DRAWN        0x30
+#define HD_FONT           0x10       /* HDText: the font in force */
+
+int text_size_get(int kind);
+BOOL text_find_fonts(HMODULE gl);
+BYTE *text_hd_text(void);
+BYTE *text_find_font(BYTE key);
+
+static BOOL dialogs_ready;
+static struct frame outside;         /* `cur` around a dialog's drawing */
+static RECT *border_rect, border_was;
+
+BOOL pad_cursor_in_place(void);   /* pad_cursor.c: its window procedure, which turns the mouse back */
+
+static void set_font_drawn(BYTE *font, float size)
+{
+    *(float *)(font + FONT_DRAWN) = size;
+    *(float *)(font + 0x50) = size;
+    *(float *)(font + 0x20) = size / 32.0f;
+}
+
+static void repoint_mouse(void)
+{
+    if (mouse_repointed || !gl_mouse) return;
+    vis_mouse[0] = *D2CLIENT_VAR(int, D2C_MOUSE_X);
+    vis_mouse[1] = *D2CLIENT_VAR(int, D2C_MOUSE_Y);
+    InterlockedExchangePointer((void **)&gl_mouse[0], &vis_mouse[0]);
+    InterlockedExchangePointer((void **)&gl_mouse[1], &vis_mouse[1]);
+    mouse_repointed = TRUE;
+}
+
+static float at_most(float v, float most) { return v < most ? v : most; }
+static float at_least(float v, float least) { return v > least ? v : least; }
+
+static void dialog_begin(int x, int y, int width, int height, BOOL takes_mouse)
+{
+    int percent = text_size_get(DIALOG_KIND);
+    if (!dialogs_ready || percent == 100 || in_dialog || GetCurrentThreadId() != draw_thread) return;
+    if (fresh) decide();
+    int w = *D2CLIENT_VAR(int, D2C_SCREEN_W), h = *D2CLIENT_VAR(int, D2C_SCREEN_H);
+    if (width < 8 || height < 8 || width > w || height > h || x < -width || y < -height || x > w || y > h) return;
+    if (takes_mouse) {
+        repoint_mouse();
+        if (!mouse_repointed || !pad_cursor_in_place()) return;
+    }
+    float s = (float)percent / 100.0f;
+    s = at_most(s, (float)(w - 2 * DIALOG_EDGE) / (float)width);
+    s = at_most(s, (float)(h - DIALOG_EDGE - DIALOG_BELOW) / (float)height);
+    if (s > 0.98f && s < MIN_SCALE) return;
+
+    float to_w = (float)width * s, to_h = (float)height * s;
+    float to_x = (float)x + ((float)width - to_w) / 2, to_y = (float)y + ((float)height - to_h) / 2;
+    to_x = at_least(at_most(to_x, (float)(w - DIALOG_EDGE) - to_w), DIALOG_EDGE);
+    to_y = at_least(at_most(to_y, (float)(h - DIALOG_BELOW) - to_h), DIALOG_EDGE);
+
+    outside = cur;
+    cur.on = TRUE;
+    cur.s = s;
+    cur.cx = (to_x - (float)x * s) / (1.0f - s);     /* the point that stays where it is */
+    cur.cy = (to_y - (float)y * s) / (1.0f - s);
+    cur.w = w;
+    cur.h = h;
+    cur.open = 0;
+    in_dialog = TRUE;
+    if (takes_mouse) {
+        frame_dialog.on = TRUE;
+        frame_dialog.s = s;
+        frame_dialog.cx = cur.cx;
+        frame_dialog.cy = cur.cy;
+        frame_dialog.from = (struct box){ (float)x, (float)y, (float)(x + width), (float)(y + height) };
+        frame_dialog.to = (struct box){ to_x, to_y, to_x + to_w, to_y + to_h };
+    }
+    static int told;
+    if (told != percent) {
+        told = percent;
+        log_line("ui zoom: a dialog at %d,%d %dx%d drawn x%.2f at %.0f,%.0f", x, y, width, height, s, to_x, to_y);
+    }
+}
+
+static void __cdecl menu_enter(const DWORD *regs)    /* pushad's: esi is regs[1] */
+{
+    const BYTE *menu = (const BYTE *)(UINT_PTR)regs[1];
+    if (!menu) return;                               /* D2Client's own business */
+    const int *box = (const int *)(menu + MENU_X);
+    dialog_begin(box[0], box[1], box[2], box[3], TRUE);
+}
+
+static void __cdecl speech_enter(const DWORD *regs)
+{
+    (void)regs;
+    dialog_begin(*D2CLIENT_VAR(int, D2C_SPEECH_X), *D2CLIENT_VAR(int, D2C_SPEECH_Y) - SPEECH_ABOVE, SPEECH_W, SPEECH_H,
+                 FALSE);
+}
+
+static void __cdecl dialog_leave(void)
+{
+    if (!in_dialog || GetCurrentThreadId() != draw_thread) return;
+    cur = outside;
+    in_dialog = FALSE;
+}
+
+static void place_in_dialog(struct call *c, DWORD *regs)
+{
+    if (IS_IMAGE(c->kind)) {
+        move_picture(c, regs, (int *)&regs[10], (int *)&regs[11]);
+    } else if (c->kind <= K_LINE) {
+        int *a = (int *)&regs[9];
+        for (int i = 0; i < 4; i += 2) {
+            a[i] = round_i(sx((float)a[i]));
+            a[i + 1] = round_i(sy((float)a[i + 1]));
+        }
+        c->mode = M_ARGS;
+    } else if (c->kind == K_TEXT || c->kind == K_TEXT_EX) {
+        int *px = (int *)&regs[5], *py = (int *)&regs[9];
+        BYTE *hd = hd_text() ? text_hd_text() : NULL;
+        BYTE *font = hd ? text_find_font((BYTE)*(DWORD *)(hd + HD_FONT)) : NULL;
+        if (!font) {
+            move_picture(c, regs, px, py);
+            return;
+        }
+        /* D2GL puts text half of what its font has grown by lower. */
+        float base = *(float *)(font + FONT_BASE);
+        *px = round_i(sx((float)*px));
+        *py = round_i(sy((float)*py) - base * (cur.s - 1.0f) / 2);
+        c->mode = M_ARGS;
+        c->font = font;
+        c->font_was = *(float *)(font + FONT_DRAWN);
+        set_font_drawn(font, c->font_was * cur.s);
+    }
+}
+
+static void __cdecl border_enter(RECT *r)
+{
+    border_rect = NULL;
+    if (!in_dialog || !r || !hd_text() || GetCurrentThreadId() != draw_thread) return;
+    border_rect = r;
+    border_was = *r;
+    r->left = round_i(sx((float)r->left));
+    r->top = round_i(sy((float)r->top));
+    r->right = round_i(sx((float)r->right));
+    r->bottom = round_i(sy((float)r->bottom));
+}
+
+static void __cdecl border_leave(void)
+{
+    if (!border_rect || GetCurrentThreadId() != draw_thread) return;
+    *border_rect = border_was;
+    border_rect = NULL;
+}
+
+/* As make_wrap, but `enter` is given the registers. */
+static BYTE *make_dialog_wrap(BYTE *p, void *enter, const BYTE *target, DWORD *slot)
+{
+    *p++ = 0x8F; *p++ = 0x05; *(DWORD **)p = slot; p += 4;          /* pop [slot] */
+    *p++ = 0x60;                                                     /* pushad */
+    *p++ = 0x54;                                                     /* push esp */
+    *p++ = 0xE8; put_rel32(p, enter); p += 4;                        /* call enter */
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04;                           /* add esp, 4 */
+    *p++ = 0x61;                                                     /* popad */
+    *p++ = 0xE8; put_rel32(p, target); p += 4;                       /* call target */
+    *p++ = 0x60;                                                     /* pushad */
+    *p++ = 0xE8; put_rel32(p, (void *)dialog_leave); p += 4;         /* call dialog_leave */
+    *p++ = 0x61;                                                     /* popad */
+    *p++ = 0xFF; *p++ = 0x35; *(DWORD **)p = slot; p += 4;          /* push [slot] */
+    *p++ = 0xC3;                                                     /* ret */
+    return p;
+}
+
+/* From ui_zoom_install, once the drawing calls are followed. */
+static BOOL dialogs_install(HMODULE gl)
+{
+    static const BYTE start[] = { 0x83, 0xEC, 0x68, 0x55, 0x33, 0xED };
+    static DWORD menu_slot, speech_slot;
+    BYTE *client = (BYTE *)d2.d2client, *menu = client + D2C_MENU_DRAW, *speech = client + D2C_SPEECH_CALL;
+    if (memcmp(menu, start, sizeof start) || !is_call_to(speech, client + D2C_SPEECH_DRAW)) return FALSE;
+    for (int i = 0; i < BORDER_SITES; i++)
+        if (!is_call_to(client + border_sites[i], client + D2C_BORDER_DRAW)) return FALSE;
+    if (!text_find_fonts(gl)) return FALSE;
+    BYTE *t = VirtualAlloc(NULL, 256, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!t) return FALSE;
+
+    BYTE *p = t, *original = p;                      /* the menu's drawing, past the jump put on it */
+    memcpy(p, start, sizeof start); p += sizeof start;
+    *p++ = 0xE9; put_rel32(p, menu + sizeof start); p += 4;
+    BYTE *menu_wrap = p;
+    p = make_dialog_wrap(p, (void *)menu_enter, original, &menu_slot);
+    BYTE *speech_wrap = p;
+    p = make_dialog_wrap(p, (void *)speech_enter, client + D2C_SPEECH_DRAW, &speech_slot);
+    BYTE *border = p;
+    *p++ = 0x60;                                                     /* pushad */
+    *p++ = 0x50;                                                     /* push eax */
+    *p++ = 0xE8; put_rel32(p, (void *)border_enter); p += 4;         /* call border_enter */
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04;                           /* add esp, 4 */
+    *p++ = 0x61;                                                     /* popad */
+    *p++ = 0xE8; put_rel32(p, client + D2C_BORDER_DRAW); p += 4;     /* call the border's drawing */
+    *p++ = 0x60;                                                     /* pushad */
+    *p++ = 0xE8; put_rel32(p, (void *)border_leave); p += 4;         /* call border_leave */
+    *p++ = 0x61;                                                     /* popad */
+    *p++ = 0xC3;                                                     /* ret */
+
+    for (int i = 0; i < BORDER_SITES; i++) if (!point_call(client + border_sites[i], border)) return FALSE;
+    if (!point_call(speech, speech_wrap)) return FALSE;
+    BYTE jump[sizeof start] = { 0xE9, 0, 0, 0, 0, 0x90 };
+    *(INT32 *)(jump + 1) = (INT32)(menu_wrap - (menu + 5));
+    DWORD was;
+    if (!VirtualProtect(menu, sizeof jump, PAGE_EXECUTE_READWRITE, &was)) return FALSE;
+    memcpy(menu, jump, sizeof jump);
+    VirtualProtect(menu, sizeof jump, was, &was);
+    FlushInstructionCache(GetCurrentProcess(), menu, sizeof jump);
+    return TRUE;
+}
+
 void **redirect_import(HMODULE module, const char *dll, const char *symbol, void *with,
                        void **out_original);
 
@@ -995,7 +1279,7 @@ static BOOL entries_ready;
 BOOL ui_zoom_install(void)
 {
     if (state != WAITING) return TRUE;
-    if (!wanted && !hd_items_wanted()) return FALSE;
+    if (!wanted && !hd_items_wanted() && text_size_get(DIALOG_KIND) == 100) return FALSE;
     HMODULE glide_user = GetModuleHandleA("D2Glide.dll"), gl = GetModuleHandleA("glide3x.dll");
     if (!glide_user || !gl || !d2.d2client) return FALSE;
     BYTE *client = (BYTE *)d2.d2client;
@@ -1106,6 +1390,8 @@ BOOL ui_zoom_install(void)
     }
 
     state = ON;
+    dialogs_ready = entries_ready && dialogs_install(gl);
+    log_line("ui zoom: an NPC's windows %s", dialogs_ready ? "can be drawn larger" : "are not as read -- they keep their size");
     if (hd_items_wanted() && entries_ready) hd_items_install(gl, glide_user);
     log_line("ui zoom: on -- %d of %d D2Gfx/D2Win drawing functions followed, control bar kept, cursor at %d of %d"
              " places, SetCursorPos in %d of 3 modules, D2Client's SendMessageA %s; D2GL's HD text switch %s,"
@@ -1119,8 +1405,6 @@ BOOL ui_zoom_install(void)
     return TRUE;
 }
 
-BOOL pad_cursor_in_place(void);   /* pad_cursor.c: its window procedure, which turns the mouse back */
-
 /* At the frame's first drawing call: whether, and how much, it stretches. */
 static void decide(void)
 {
@@ -1131,13 +1415,7 @@ static void decide(void)
     if (state == ON && wanted == MODE_STRETCH && entries_ready && gl_mouse && d2.d2client
         && *D2CLIENT_VAR(void *, D2C_PLAYER)) {
         int open = *D2CLIENT_VAR(int, D2C_PANELS_OPEN) & (OPEN_LEFT | OPEN_RIGHT);
-        if (!mouse_repointed) {
-            vis_mouse[0] = *D2CLIENT_VAR(int, D2C_MOUSE_X);
-            vis_mouse[1] = *D2CLIENT_VAR(int, D2C_MOUSE_Y);
-            InterlockedExchangePointer((void **)&gl_mouse[0], &vis_mouse[0]);
-            InterlockedExchangePointer((void **)&gl_mouse[1], &vis_mouse[1]);
-            mouse_repointed = TRUE;
-        }
+        repoint_mouse();
         if (open && !pad_cursor_in_place()) {
             if (!told_no_mouse) {
                 told_no_mouse = TRUE;
@@ -1193,6 +1471,8 @@ void ui_zoom_frame(void)
     }
     census_frame();
     shown = cur;
+    shown_dialog = frame_dialog;
+    frame_dialog.on = FALSE;
     shown_box[0] = frame_box[0];
     shown_box[1] = frame_box[1];
     shown_strip = frame_strip;

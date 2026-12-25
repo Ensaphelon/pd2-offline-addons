@@ -80,6 +80,16 @@ void aspect_tick(void);
 /* Open panels drawn larger, when aspect.cfg says `panels = stretch`: see ui_zoom.c. */
 BOOL ui_zoom_install(void);
 
+/* The size of ground labels and of tooltips, each on its own, by text-size.cfg: see text_size.c. */
+BOOL text_size_install(void);
+void text_size_reload(void);
+
+/* Tooltips in two columns, and ones too tall for the screen: see tooltip.c. Before ui_zoom_install. */
+BOOL tooltip_install(void);
+
+/* Addon Options, a line in the game's Options with this project's own settings: see addon_menu.c. */
+void addon_menu_install(void);
+
 /* Storm's background reader without Fog's 256 KB/s brake: a game left in its first seconds no
  * longer waits for sounds that were still trickling in. */
 void storm_io_tick(void);
@@ -138,6 +148,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
     log_line("D2Client base %p", (void *)d2.d2client);
 
     menu_install();
+    addon_menu_install();
     object_guard_install();
     beam_init(module);
     records_init(module);
@@ -160,6 +171,8 @@ static DWORD WINAPI bootstrap(LPVOID module)
     BOOL favorites_ready = FALSE;
     BOOL stash_ready = FALSE;
     BOOL zoom_ready = FALSE;
+    BOOL text_ready = FALSE;
+    BOOL tooltip_ready = FALSE;
 
     for (;;) {
         menu_watch();
@@ -180,7 +193,9 @@ static DWORD WINAPI bootstrap(LPVOID module)
         if (!cursor_guarded) cursor_guarded = pad_cursor_install();
         if (!favorites_ready) favorites_ready = favorites_install();
         if (!stash_ready) stash_ready = shared_stash_install();
+        if (!tooltip_ready) tooltip_ready = tooltip_install();
         if (!zoom_ready) zoom_ready = ui_zoom_install();
+        if (!text_ready) text_ready = text_size_install();
         pad_trace_tick();
         if (cursor_guarded) pad_cursor_tick();
 
@@ -193,6 +208,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
             /* Same tick: affix-ranges.cfg decides whether the ranges show always or only while
              * a key is held, and that is worth being able to change without restarting. */
             affixes_reload();
+            text_size_reload();
             /* Fog takes the unhandled-exception slot during startup; take it back. */
             crash_tick();
         }

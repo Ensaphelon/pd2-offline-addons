@@ -159,7 +159,7 @@ static BYTE *pd2_hovered(void)
          ? unit : NULL;
 }
 
-static BYTE *hovered(void)
+BYTE *item_menu_hovered(void)
 {
     BYTE *item = d2_hovered();
     return item ? item : pd2_hovered();
@@ -379,7 +379,7 @@ BOOL item_menu_pad(XINPUT_STATE *state)
             hold_until_released = FALSE;
         }
         if (!(pressed & XINPUT_GAMEPAD_LEFT_SHOULDER)) return FALSE;
-        BYTE *item = hovered();
+        BYTE *item = item_menu_hovered();
         static int told;
         if (told < 6) {
             told++;
@@ -420,7 +420,7 @@ static LRESULT CALLBACK menu_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     if (craft_ready() && !chat_open()) {
         if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
             if (!open_now) {
-                BYTE *item = wp == VK_OEM_3 ? hovered() : NULL;
+                BYTE *item = wp == VK_OEM_3 ? item_menu_hovered() : NULL;
                 if (item) { open_menu(item); eat_char = TRUE; return 0; }
             } else if (rw_view) {
                 if (wp == VK_UP) rw_move(-1);
@@ -796,7 +796,7 @@ void item_menu_draw(void)
     if (craft_sale_sound_get(&sales_heard) && play_sound_fn) call_play_sound(play_sound_fn, SOUND_SOLD);
 
     {
-        BYTE *h = hovered();
+        BYTE *h = item_menu_hovered();
         favorites_hover(h ? *(DWORD *)(h + 0x0C) : 0);
     }
 
