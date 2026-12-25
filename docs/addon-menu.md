@@ -10,6 +10,8 @@ A line in the game's Options menu, after PD2 Options, for this project's own set
   - DIALOGS: the windows an NPC opens, whole ([ui-zoom.md](ui-zoom.md), Dialogs)
 - Options > ADDON OPTIONS > TOOLTIP SETTINGS
   - SPLIT TOOLTIPS: an item's tooltip in two columns ([tooltip.md](tooltip.md))
+- Options > ADDON OPTIONS > MAP SETTINGS
+  - SHADE: a dark background under the corner map ([map-shade.md](map-shade.md))
 
 100% is D2GL's own size (`hd_text_scale`). A change is in force at once and is written to `text-size.cfg` within a
 second. See [text-size.md](text-size.md).

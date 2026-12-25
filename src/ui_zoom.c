@@ -1042,6 +1042,7 @@ BYTE *text_hd_text(void);
 BYTE *text_find_font(BYTE key);
 
 static BOOL dialogs_ready;
+static BOOL entries_ready;
 static struct frame outside;         /* `cur` around a dialog's drawing */
 static RECT *border_rect, border_was;
 
@@ -1133,6 +1134,26 @@ static void __cdecl dialog_leave(void)
     cur = outside;
     in_dialog = FALSE;
 }
+
+/* For text_size.c, on the drawing thread: what is drawn until the end is made s times larger about a
+   point. FALSE, and nothing to end, when it cannot be. */
+BOOL ui_zoom_stretch_begin(float s, float x, float y)
+{
+    if (state != ON || !entries_ready || in_dialog || GetCurrentThreadId() != draw_thread) return FALSE;
+    if (fresh) decide();
+    outside = cur;
+    cur.on = TRUE;
+    cur.s = s;
+    cur.cx = x;
+    cur.cy = y;
+    cur.w = *D2CLIENT_VAR(int, D2C_SCREEN_W);
+    cur.h = *D2CLIENT_VAR(int, D2C_SCREEN_H);
+    cur.open = 0;
+    in_dialog = TRUE;
+    return TRUE;
+}
+
+void ui_zoom_stretch_end(void) { dialog_leave(); }
 
 static void place_in_dialog(struct call *c, DWORD *regs)
 {
@@ -1273,13 +1294,12 @@ void ui_zoom_group(BOOL on, int x, int y)
     group_y = y;
 }
 
-static BOOL entries_ready;
 
 /* From bootstrap's loop until it returns TRUE. Nothing is touched until aspect.cfg asks for it. */
 BOOL ui_zoom_install(void)
 {
     if (state != WAITING) return TRUE;
-    if (!wanted && !hd_items_wanted() && text_size_get(DIALOG_KIND) == 100) return FALSE;
+    if (!wanted && !hd_items_wanted() && text_size_get(DIALOG_KIND) == 100 && text_size_get(0) == 100) return FALSE;
     HMODULE glide_user = GetModuleHandleA("D2Glide.dll"), gl = GetModuleHandleA("glide3x.dll");
     if (!glide_user || !gl || !d2.d2client) return FALSE;
     BYTE *client = (BYTE *)d2.d2client;

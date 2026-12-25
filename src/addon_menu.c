@@ -54,6 +54,8 @@ int text_size_get(int kind);
 void text_size_set(int kind, int percent);
 BOOL text_columns_get(void);
 void text_columns_set(BOOL on);
+int map_shade_get(void);
+void map_shade_set(int percent);
 
 /* --- The menus ---------------------------------------------------------------------------------- */
 
@@ -61,41 +63,61 @@ void text_columns_set(BOOL on);
 static d2_menu options_menu;
 static d2_menu_entry options[PD2_OPT_COUNT + 1];
 
-static d2_menu addons_menu = { 4, 45, 34, 49, 36, 0 };       /* as PD2's own small menus */
-static d2_menu_entry addons[4];
+static d2_menu addons_menu = { 5, 45, 34, 49, 36, 0 };       /* as PD2's own small menus */
+static d2_menu_entry addons[5];
 static d2_menu fonts_menu = { 5, 45, 34, 49, 36, 0 };
 static d2_menu_entry fonts[5];
 static d2_menu tooltips_menu = { 3, 45, 34, 49, 36, 0 };
 static d2_menu_entry tooltips[3];
+static d2_menu map_menu = { 3, 45, 34, 49, 36, 0 };
+static d2_menu_entry corner[3];
 
-/* 50% to 300% of D2GL's size, in tens. */
-#define FIRST_PERCENT 50
-#define STEP_PERCENT  10
-#define STEPS         26
+/* What a slider sets, in per cent. The sizes are of D2GL's own. */
+#define SLIDER_SIZE(kind) \
+    static int get_size_##kind(void) { return text_size_get(kind); } \
+    static void set_size_##kind(int percent) { text_size_set(kind, percent); }
+SLIDER_SIZE(0)
+SLIDER_SIZE(1)
+SLIDER_SIZE(2)
+struct slider { int first, step, steps; int (*get)(void); void (*set)(int percent); };
+static const struct slider drops_size = { 50, 10, 26, get_size_0, set_size_0 };
+static const struct slider tooltips_size = { 50, 10, 26, get_size_1, set_size_1 };
+static const struct slider dialogs_size = { 50, 10, 26, get_size_2, set_size_2 };
+static const struct slider map_shade = { 0, 5, 21, map_shade_get, map_shade_set };
 
 static struct line {
     d2_menu_entry *entry;
     const wchar_t *text;
     BYTE font;
-    signed char size;                      /* a slider's kind in text_size.c, else -1 */
+    const struct slider *slider;
 } lines[] = {
-    { &options[OUR_LINE], L"ADDON OPTIONS", 3, -1 },
-    { &addons[0], L"ADDON OPTIONS", 3, -1 },
-    { &addons[1], L"FONT SETTINGS", 2, -1 },
-    { &addons[2], L"TOOLTIP SETTINGS", 2, -1 },
-    { &addons[3], L"PREVIOUS MENU", 2, -1 },
-    { &fonts[0], L"FONT SETTINGS", 3, -1 },
-    { &fonts[1], L"DROPS", 2, 0 },
-    { &fonts[2], L"TOOLTIPS", 2, 1 },
-    { &fonts[3], L"DIALOGS", 2, 2 },
-    { &fonts[4], L"PREVIOUS MENU", 2, -1 },
-    { &tooltips[0], L"TOOLTIP SETTINGS", 3, -1 },
-    { &tooltips[1], L"SPLIT TOOLTIPS", 2, -1 },
-    { &tooltips[2], L"PREVIOUS MENU", 2, -1 },
+    { &options[OUR_LINE], L"ADDON OPTIONS", 3, NULL },
+    { &addons[0], L"ADDON OPTIONS", 3, NULL },
+    { &addons[1], L"FONT SETTINGS", 2, NULL },
+    { &addons[2], L"TOOLTIP SETTINGS", 2, NULL },
+    { &addons[3], L"MAP SETTINGS", 2, NULL },
+    { &addons[4], L"PREVIOUS MENU", 2, NULL },
+    { &fonts[0], L"FONT SETTINGS", 3, NULL },
+    { &fonts[1], L"DROPS", 2, &drops_size },
+    { &fonts[2], L"TOOLTIPS", 2, &tooltips_size },
+    { &fonts[3], L"DIALOGS", 2, &dialogs_size },
+    { &fonts[4], L"PREVIOUS MENU", 2, NULL },
+    { &tooltips[0], L"TOOLTIP SETTINGS", 3, NULL },
+    { &tooltips[1], L"SPLIT TOOLTIPS", 2, NULL },
+    { &tooltips[2], L"PREVIOUS MENU", 2, NULL },
+    { &corner[0], L"MAP SETTINGS", 3, NULL },
+    { &corner[1], L"SHADE", 2, &map_shade },
+    { &corner[2], L"PREVIOUS MENU", 2, NULL },
 };
 
 static void open_menu(d2_menu *menu, d2_menu_entry *entries)
 {
+    for (int i = 0; i < COUNT(lines); i++) {
+        const struct slider *s = lines[i].slider;
+        if (!s || lines[i].entry < entries || lines[i].entry >= entries + menu->entry_count) continue;
+        int at = (s->get() - s->first + s->step / 2) / s->step;
+        lines[i].entry->current_value = (DWORD)(at < 0 ? 0 : at >= s->steps ? s->steps - 1 : at);
+    }
     /* Through Options, for whatever else PD2 does on the way from one menu to another. */
     pd2_switch(0, PD2_MENU_OPTIONS);
     /* A slider with no picture is drawn wider and without a label. Nothing draws this one. */
@@ -123,11 +145,6 @@ static BOOL __fastcall open_addons(d2_menu_entry *entry, void *msg)
 static BOOL __fastcall open_fonts(d2_menu_entry *entry, void *msg)
 {
     (void)entry; (void)msg;
-    for (int i = 0; i < COUNT(lines); i++) {
-        if (lines[i].size < 0) continue;
-        int at = (text_size_get(lines[i].size) - FIRST_PERCENT + STEP_PERCENT / 2) / STEP_PERCENT;
-        lines[i].entry->current_value = (DWORD)(at < 0 ? 0 : at >= STEPS ? STEPS - 1 : at);
-    }
     open_menu(&fonts_menu, fonts);
     return TRUE;
 }
@@ -140,13 +157,20 @@ static BOOL __fastcall open_tooltips(d2_menu_entry *entry, void *msg)
     return TRUE;
 }
 
+static BOOL __fastcall open_map(d2_menu_entry *entry, void *msg)
+{
+    (void)entry; (void)msg;
+    open_menu(&map_menu, corner);
+    return TRUE;
+}
+
 /* D2Client calls this when the slider has moved, on every step of a drag. */
 static BOOL __fastcall slider_moved(d2_menu_entry *entry, void *msg)
 {
     (void)msg;
     for (int i = 0; i < COUNT(lines); i++)
-        if (lines[i].entry == entry && lines[i].size >= 0)
-            text_size_set(lines[i].size, FIRST_PERCENT + STEP_PERCENT * (int)entry->current_value);
+        if (lines[i].entry == entry && lines[i].slider)
+            lines[i].slider->set(lines[i].slider->first + lines[i].slider->step * (int)entry->current_value);
     return TRUE;
 }
 
@@ -162,7 +186,8 @@ static void make(d2_menu_entry *entry, int type, press_fn press)
     memset(entry, 0, sizeof *entry);
     entry->menu_type = (DWORD)type;
     entry->on_press = press;
-    if (type == SLIDER) entry->max_value = STEPS;
+    for (int i = 0; type == SLIDER && i < COUNT(lines); i++)
+        if (lines[i].entry == entry) entry->max_value = (DWORD)lines[i].slider->steps;
     if (type == SWITCH) entry->max_value = 2;
 }
 
@@ -174,7 +199,8 @@ static const struct line *line_at(int y)
 {
     const d2_menu *menu = *D2CLIENT_VAR(d2_menu *, OFF_D2CLIENT_MENU);
     const d2_menu_entry *entries = *D2CLIENT_VAR(d2_menu_entry *, OFF_D2CLIENT_MENUENTRIES);
-    if (!menu || (entries != options && entries != addons && entries != fonts && entries != tooltips)) return NULL;
+    if (!menu || (entries != options && entries != addons && entries != fonts && entries != tooltips
+                  && entries != corner)) return NULL;
     for (int i = 0; i < COUNT(lines); i++) {
         const d2_menu_entry *e = lines[i].entry;
         if (e >= entries && e < entries + menu->entry_count && (int)(e->y_offset + menu->text_height) == y)
@@ -195,9 +221,9 @@ static void __fastcall draw_centred(void *picture, int x, int y, DWORD align, DW
 static void __fastcall draw_slider(void *picture, int x, int y, DWORD align, DWORD look, DWORD last)
 {
     const struct line *l = line_at(y);
-    if (!l) { real_draw_slider(picture, x, y, align, look, last); return; }
+    if (!l || !l->slider) { real_draw_slider(picture, x, y, align, look, last); return; }
     wchar_t value[16];
-    _snwprintf(value, 16, L"%d%%", FIRST_PERCENT + STEP_PERCENT * (int)l->entry->current_value);
+    _snwprintf(value, 16, L"%d%%", l->slider->first + l->slider->step * (int)l->entry->current_value);
     value[15] = 0;
     DWORD font = set_font(l->font);
     draw_text(l->text, x, y, 0, 0);
@@ -284,7 +310,8 @@ void addon_menu_install(void)
     make(&addons[0], TITLE, NULL);
     make(&addons[1], LINE, open_fonts);
     make(&addons[2], LINE, open_tooltips);
-    make(&addons[3], LINE, open_options);
+    make(&addons[3], LINE, open_map);
+    make(&addons[4], LINE, open_options);
     make(&fonts[0], TITLE, NULL);
     make(&fonts[1], SLIDER, slider_moved);
     make(&fonts[2], SLIDER, slider_moved);
@@ -293,6 +320,9 @@ void addon_menu_install(void)
     make(&tooltips[0], TITLE, NULL);
     make(&tooltips[1], SWITCH, columns_switched);
     make(&tooltips[2], LINE, open_addons);
+    make(&corner[0], TITLE, NULL);
+    make(&corner[1], SLIDER, slider_moved);
+    make(&corner[2], LINE, open_addons);
 
     /* The drawing first: with it alone in place nothing looks different. */
     ok = text_point_call(client + D2C_DRAW_CENTRED, (void *)draw_centred)

@@ -1,6 +1,6 @@
 # Text sizes
 
-Status: dropped items' names seen working in a game 2026-12-25, a big pile of them not yet. Code: `src/text_size.c`.
+Status: dropped items' names, their layout and the pad's buttons on them seen working in a game 2026-12-25. Code: `src/text_size.c`.
 
 D2GL has one size for all of its HD text, `hd_text_scale` in `d2gl.json`. It is held to 0.8..1.2 in code
 (`glide3x.dll` +0x189DC / +0x189E4), so a larger number in the file is read as 1.2. On a phone the names of
@@ -27,20 +27,28 @@ the loop behind that slider (+0x2D290), by its bytes. `App`, which D2GL saves to
 A tooltip is measured by D2GL with the font it is drawn with, so its box follows. One too tall for the screen is
 [tooltip.md](tooltip.md)'s matter.
 
-The labels shown with Alt are laid out by D2Client (+0x58FB0):
+The labels shown with Alt are laid out by the game. PD2 has its own copy of D2Client's function (+0x58FB0) in
+ProjectDiablo.dll (+0x2B4120, 48 labels instead of 32) and calls that instead. The first build followed only
+D2Client's, so the text grew and its place did not, and labels lay over each other (the user, 2026-12-25). Both are
+followed now; the addresses below are PD2's, then D2Client's.
 
-- +0x591F0 measures a label (D2Win 10177). D2GL answers with font 1's width and 18 a line, whatever font 16 is.
-  Here the answer is made larger by the same factor.
-- +0x58DE0 moves the rectangles apart. It gives up on a label after 12 tries and that label is not drawn.
+- +0x2B44E6, +0x591F0 measures a label (D2Win 10177). D2GL answers with font 1's width and 18 a line, whatever font
+  16 is. Here the answer is made larger by the same factor.
+- +0x2B3F40, +0x58DE0 moves the rectangles apart. It gives up on a label after 12 tries and that label is not drawn.
 - The same rectangles are what the mouse is tested against.
-- +0x5946E draws (D2Win 10013). Its position is moved so the text sits in the middle of its larger rectangle.
+- +0x2B45DA, +0x5946E draws (D2Win 10013). Its position is moved so the text sits in the middle of its larger
+  rectangle.
 
-Both calls are checked before they are changed. If anything is not as read, all text keeps its size and
-`pd2addons.log` says so.
+After its labels PD2 draws the pad's buttons on them (+0x2ED6A0, each by the call at +0x2ED70D): 20 square, left of
+the label, at the middle of its height. They are stretched as much as the labels, about the middle of the label's left
+edge, by the stretch `ui_zoom.c` has for panels and dialogs.
+
+Every call is checked before it is changed. If D2Client's or D2GL's part is not as read, all text keeps its size; if
+PD2's is not, `pd2addons.log` says that larger labels may overlap.
 
 ## To check in a game
 
 - A pile of drops with Alt held: labels do not overlap, and the one under the cursor is the one highlighted.
 - Larger labels fill the screen sooner, so in a very big pile more of them may be left out (D2Client's 12 tries,
-  and its limit of 32).
+  and its limit of 48).
 - One item under the cursor without Alt.

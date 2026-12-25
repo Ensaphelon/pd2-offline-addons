@@ -13,14 +13,26 @@
  * the tooltips. A tooltip too tall for the screen is tooltip.c's matter.
  *
  * Tooltips are measured by D2GL with the font they are drawn with, so their box follows. The labels
- * shown while Alt is held are laid out by D2Client (+0x58FB0) instead: it measures each one with
- * another font and a fixed 18 to the line, keeps a table of the rectangles, moves them apart until
- * none overlap, and hits the mouse against them. So the one call that measures is made to answer
- * larger; the layout, the hover and the click then follow by themselves. The one call that draws has
- * its position moved so the larger text sits in the middle of its larger rectangle. */
+ * shown while Alt is held are laid out by the game instead: it measures each one with another font
+ * and a fixed 18 to the line, keeps a table of the rectangles, moves them apart until none overlap,
+ * and hits the mouse against them. So the one call that measures is made to answer larger; the
+ * layout, the hover and the click then follow by themselves. The one call that draws has its position
+ * moved so the larger text sits in the middle of its larger rectangle.
+ *
+ * PD2 has its own copy of D2Client's function for that (ProjectDiablo.dll +0x2B4120, for 48 labels
+ * instead of 32), and calls it in the place of D2Client's (+0x58FB0). Both are followed. After it PD2
+ * draws the pad's buttons beside the labels they pick up (+0x298A60, 20 square, left of a label and
+ * at its middle); those are drawn as much larger as the labels, from the same edge. */
 
 #define D2C_LABEL_MEASURE  0x591F0   /* call D2Win 10177 (text, &width, &height) */
 #define D2C_LABEL_DRAW     0x5946E   /* call D2Win 10013 (text, x, y, rect, transparency, colour) */
+
+#define PD2_LABEL_MEASURE  0x2B44E6  /* the same two calls in PD2's copy */
+#define PD2_LABEL_DRAW     0x2B45DA
+#define PD2_MEASURE        0x3417B0  /* its way to D2Win 10177 and 10013 */
+#define PD2_DRAW           0x324E70
+#define PD2_BUTTON_CALL    0x2ED70D  /* (which button, the label's rectangle) */
+#define PD2_BUTTON_DRAW    0x298A60
 
 /* D2GL's Font, as its constructor (+0x6F4D0) and updateFontSize (+0x2D290) lay it out. */
 #define FONT_SCALE       0x20        /* the drawn size / 32, the size of the glyphs' atlas */
@@ -168,6 +180,21 @@ static DWORD __fastcall label_draw(const wchar_t *text, int x, int y, DWORD rect
     return real_draw(text, x, y, rect, transparency, colour);
 }
 
+/* The button beside a label, larger about the middle of the label's left edge, where it touches it. */
+typedef void (__fastcall *button_fn)(int button, const int *label);
+static button_fn real_button;
+BOOL ui_zoom_stretch_begin(float s, float x, float y);   /* ui_zoom.c: what is drawn until the end is stretched */
+void ui_zoom_stretch_end(void);
+
+static void __fastcall label_button(int button, const int *label)
+{
+    float s = sizes[GROUND].now;
+    BOOL larger = s != 1.0f && *gl_active && label
+                  && ui_zoom_stretch_begin(s, (float)label[0], (float)label[1] + (float)((label[3] - label[1]) / 2));
+    real_button(button, label);
+    if (larger) ui_zoom_stretch_end();
+}
+
 /* --- Configuration ------------------------------------------------------------------------------ */
 
 /* Set from the menu (addon_menu.c), on the game's thread; written to the file by the next reload. */
@@ -176,6 +203,16 @@ static volatile LONG menu_changes, menu_saved;
 static volatile LONG columns;            /* tooltip_columns = on */
 
 BOOL text_columns_get(void) { return columns != 0; }
+
+static volatile LONG shade;              /* map_shade, in per cent: map_shade.c's */
+
+int map_shade_get(void) { return (int)shade; }
+
+void map_shade_set(int percent)
+{
+    InterlockedExchange(&shade, percent < 0 ? 0 : percent > 100 ? 100 : percent);
+    InterlockedIncrement(&menu_changes);
+}
 
 void text_columns_set(BOOL on)
 {
@@ -198,10 +235,12 @@ static BOOL save(const char *path)
     if (!f) return FALSE;
     fprintf(f, "# pd2-offline-addons: see docs/text-size.md. Written by Options > Addon Options;\r\n"
                "# an edit here is picked up in about a second. Each is a multiple of D2GL's own size\r\n"
-               "# (hd_text_scale in d2gl.json): 1.0 leaves it alone, 0.5 to 3.0.\r\n");
+               "# (hd_text_scale in d2gl.json): 1.0 leaves it alone, 0.5 to 3.0.\r\n"
+               "# map_shade is how dark the corner map's background is: 0 none, 1.0 black.\r\n");
     for (int k = 0; k < SIZES; k++)
         fprintf(f, "%s = %ld.%02ld\r\n", sizes[k].key, (long)sizes[k].percent / 100, (long)sizes[k].percent % 100);
     fprintf(f, "tooltip_columns = %s\r\n", columns ? "on" : "off");
+    fprintf(f, "map_shade = %ld.%02ld\r\n", (long)shade / 100, (long)shade % 100);
     return fclose(f) == 0;
 }
 
@@ -209,7 +248,7 @@ static BOOL save(const char *path)
    without a line for a kind, that kind keeps D2GL's own size. */
 void text_size_reload(void)
 {
-    LONG asked[SIZES], asked_columns = 0;
+    LONG asked[SIZES], asked_columns = 0, asked_shade = 0;
     for (int k = 0; k < SIZES; k++) asked[k] = 100;
     char path[MAX_PATH];
     _snprintf(path, sizeof path, "%stext-size.cfg", log_dir());
@@ -229,6 +268,10 @@ void text_size_reload(void)
             if (line[0] == '#' || line[0] == ';') continue;
             if (sscanf(line, " %31[a-z_] = %31s", key, value) != 2) continue;
             if (!strcmp(key, "tooltip_columns")) asked_columns = !strcmp(value, "on");
+            if (!strcmp(key, "map_shade")) {
+                double v = strtod(value, NULL);
+                asked_shade = v > 0.0 ? v < 1.0 ? (LONG)(v * 100.0 + 0.5) : 100 : 0;
+            }
             for (int k = 0; k < SIZES; k++) {
                 if (strcmp(key, sizes[k].key)) continue;
                 double v = strtod(value, &end);
@@ -242,6 +285,7 @@ void text_size_reload(void)
     if (menu_changes != changes) return;   /* the menu moved on meanwhile */
     for (int k = 0; k < SIZES; k++) InterlockedExchange(&sizes[k].percent, asked[k]);
     InterlockedExchange(&columns, asked_columns);
+    InterlockedExchange(&shade, asked_shade);
 }
 
 /* --- Installing --------------------------------------------------------------------------------- */
@@ -265,6 +309,32 @@ void *text_call_to_d2win(BYTE *site, WORD ordinal)
     if (stub < client || stub >= client + 0xD0000 || stub[0] != 0xFF || stub[1] != 0x25) return NULL;
     void *to = **(void ***)(stub + 2);
     return to && to == (void *)GetProcAddress(GetModuleHandleA("D2Win.dll"), MAKEINTRESOURCEA(ordinal)) ? stub : NULL;
+}
+
+static BOOL calls(const BYTE *site, const BYTE *target)
+{
+    return site[0] == 0xE8 && site + 5 + *(const INT32 *)(site + 1) == target;
+}
+
+/* PD2's own copy of the labels' layout, and the pad's buttons on them. */
+static void follow_pd2(void)
+{
+    BYTE *pd2 = (BYTE *)GetModuleHandleA("ProjectDiablo.dll");
+    if (!pd2) return;
+    if (!calls(pd2 + PD2_LABEL_MEASURE, pd2 + PD2_MEASURE) || !calls(pd2 + PD2_LABEL_DRAW, pd2 + PD2_DRAW)) {
+        log_line("text size: PD2's own layout of the ground labels is not as read -- larger ones may overlap");
+        return;
+    }
+    if (!text_point_call(pd2 + PD2_LABEL_MEASURE, (void *)label_measure)
+        || !text_point_call(pd2 + PD2_LABEL_DRAW, (void *)label_draw)) {
+        log_line("text size: VirtualProtect failed on PD2's layout (%lu) -- larger labels may overlap", GetLastError());
+        return;
+    }
+    real_button = (button_fn)(void *)(pd2 + PD2_BUTTON_DRAW);
+    BOOL buttons = calls(pd2 + PD2_BUTTON_CALL, pd2 + PD2_BUTTON_DRAW)
+                   && text_point_call(pd2 + PD2_BUTTON_CALL, (void *)label_button);
+    log_line("text size: PD2's own layout of the ground labels followed, the pad's buttons on them %s",
+             buttons ? "too" : "NOT as read, they keep their size");
 }
 
 /* From bootstrap's loop until it returns TRUE. Nothing is touched until text-size.cfg asks. */
@@ -301,6 +371,7 @@ BOOL text_size_install(void)
         state = OFF;
         return TRUE;
     }
+    follow_pd2();
     state = ON;
     log_line("text size: on -- D2GL's fonts found, the ground labels' layout followed");
     return TRUE;

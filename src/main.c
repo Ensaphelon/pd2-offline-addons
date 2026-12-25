@@ -84,6 +84,9 @@ BOOL ui_zoom_install(void);
 BOOL text_size_install(void);
 void text_size_reload(void);
 
+/* A dark background under the corner map: see map_shade.c. */
+BOOL map_shade_install(void);
+
 /* Tooltips in two columns, and ones too tall for the screen: see tooltip.c. Before ui_zoom_install. */
 BOOL tooltip_install(void);
 
@@ -173,6 +176,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
     BOOL zoom_ready = FALSE;
     BOOL text_ready = FALSE;
     BOOL tooltip_ready = FALSE;
+    BOOL shade_ready = FALSE;
 
     for (;;) {
         menu_watch();
@@ -195,6 +199,7 @@ static DWORD WINAPI bootstrap(LPVOID module)
         if (!stash_ready) stash_ready = shared_stash_install();
         if (!tooltip_ready) tooltip_ready = tooltip_install();
         if (!zoom_ready) zoom_ready = ui_zoom_install();
+        if (!shade_ready) shade_ready = map_shade_install();
         if (!text_ready) text_ready = text_size_install();
         pad_trace_tick();
         if (cursor_guarded) pad_cursor_tick();
